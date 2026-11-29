@@ -349,4 +349,23 @@ mod tests {
             vec!["one two", "three"]
         );
     }
+
+    #[test]
+    fn wrap_lines_multibyte_text_splits_on_char_boundaries() {
+        let face = face_for("Carlito");
+        let text = "café naïve résumé déjà vu 🙂 Zürich–München straße 東京都 千代田区";
+        for width in [1.0_f32, 8.0, 20.0, 45.0, 90.0, 400.0] {
+            let lines = wrap_lines(&face, 11.0, text, width);
+            assert_eq!(
+                lines.concat(),
+                text,
+                "lines must cover the text exactly at {width}"
+            );
+            assert_eq!(
+                lines.len(),
+                wrap_text(&face, 11.0, text, width),
+                "count at {width}"
+            );
+        }
+    }
 }

@@ -487,4 +487,45 @@ mod tests {
         // Interior should be white (no text, no gridlines)
         assert_pixel_white(&canvas, 160, 40, "merge interior should be white");
     }
+
+    fn wrapped_merge_text_extent(wrap: bool) -> u32 {
+        let db = shared_font_db();
+        let mut data = make_merge_data();
+        data.cells[0].formatted =
+            Some("Elevated procedure and acute-care use remains above plan".to_string());
+        data.format_palette[0] = CellFormat {
+            wrap_text: Some(wrap),
+            ..CellFormat::default()
+        };
+        // Merge A1:B4 so the text has 128px x 80px to wrap into.
+        data.merges[0] = RenderViewportMerge {
+            start_row: 0,
+            start_col: 0,
+            end_row: 3,
+            end_col: 1,
+        };
+        let mut canvas = SheetCanvas::new(320, 100, 1.0);
+        render_merges(
+            &mut canvas,
+            &data,
+            &data.row_positions,
+            &data.col_positions,
+            0.0,
+            0.0,
+            db,
+        );
+        let (top, bottom) =
+            find_text_vertical_bounds(&canvas, 0, 80, 0, 128, 128).expect("merge text drawn");
+        bottom - top
+    }
+
+    #[test]
+    fn wrapped_merge_text_draws_several_lines() {
+        let one_line = wrapped_merge_text_extent(false);
+        let wrapped = wrapped_merge_text_extent(true);
+        assert!(
+            wrapped > one_line * 3,
+            "wrapped merge should span several lines: {wrapped} vs {one_line}"
+        );
+    }
 }

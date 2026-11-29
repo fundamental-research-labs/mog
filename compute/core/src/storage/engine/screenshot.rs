@@ -12,6 +12,11 @@ use bridge_core as bridge;
 
 use super::ComputeEngine;
 
+/// Largest region (rows x used columns) measured to fit captured rows to
+/// wrapped text outside the captured columns. Larger regions fall back to
+/// measuring only the captured cells.
+const MAX_ROW_FIT_MEASURE_CELLS: u64 = 250_000;
+
 #[bridge::api(
     service = "ComputeEngine",
     key = "doc_id",
@@ -56,8 +61,11 @@ impl ComputeEngine {
             exc_end_col,
         );
 
-        // Rows without a stored height are sized by Excel on open to fit their
-        // wrapped text; draw them that way rather than at the default height.
+        // Rows without a stored height are sized by Excel on open to fit the
+        // wrapped text in any of their cells; draw them that way rather than
+        // at the default height. Measure across every used column of the
+        // rows so text outside the captured columns still counts, unless
+        // that region is too large to build cheaply.
         let grid = self.stores.grid_indexes.get(sheet_id);
         let auto_height: Vec<bool> = (start_row..exc_end_row)
             .map(|row| {
@@ -70,13 +78,25 @@ impl ComputeEngine {
                 .is_none()
             })
             .collect();
-        compute_screenshot::fit_wrapped_rows(
-            &mut viewport_data,
-            self.stores
-                .font_db
-                .get_or_init(compute_text_measurement::FontDb::with_defaults),
-            &auto_height,
-        );
+        let font_db = self
+            .stores
+            .font_db
+            .get_or_init(compute_text_measurement::FontDb::with_defaults);
+        if auto_height.iter().any(|&auto| auto) {
+            let used_cols = grid.map_or(0, |g| g.col_count()).max(exc_end_col);
+            let rows = u64::from(exc_end_row - start_row);
+            let measure_wider = used_cols > exc_end_col || start_col > 0;
+            let heights = if measure_wider
+                && rows * u64::from(used_cols) <= MAX_ROW_FIT_MEASURE_CELLS
+            {
+                let measure =
+                    self.build_viewport_render_data(sheet_id, start_row, 0, exc_end_row, used_cols);
+                compute_screenshot::fitted_row_heights(&measure, font_db, &auto_height)
+            } else {
+                compute_screenshot::fitted_row_heights(&viewport_data, font_db, &auto_height)
+            };
+            compute_screenshot::apply_row_heights(&mut viewport_data, &heights);
+        }
 
         // build_position_array now emits viewport_rows + 1 entries — the
         // trailing entry is the sentinel (top edge of `exc_end_row`), which

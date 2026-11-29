@@ -7,8 +7,6 @@ use crate::canvas::{CssRect, SheetCanvas};
 use crate::colors;
 use crate::text;
 
-/// Default font size for merged cell text.
-const DEFAULT_FONT_SIZE: f32 = 11.0;
 const DEFAULT_FONT_FAMILY: &str = "Calibri";
 const CELL_PADDING: f32 = 4.0;
 
@@ -142,10 +140,7 @@ fn render_merge_text(canvas: &mut SheetCanvas, merge_text: MergeText<'_>) {
     let family = format.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
     let bold = format.bold.unwrap_or(false);
     let italic = format.italic.unwrap_or(false);
-    let font_size = format
-        .font_size
-        .map(|fs| fs.points() as f32)
-        .unwrap_or(DEFAULT_FONT_SIZE);
+    let font_size = text::font_px(format.font_size.map(|fs| fs.points()));
 
     let (_, entry) = match merge_text.font_db.resolve_styled(family, bold, italic) {
         Some(e) => e,

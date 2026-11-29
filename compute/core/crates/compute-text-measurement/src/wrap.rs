@@ -5,10 +5,12 @@ use crate::shaper::measure_text_width;
 
 /// Wrap text at `max_width` pixels and return the number of resulting lines.
 ///
-/// Break rules:
-/// - Whitespace (space, tab, newline) is a break opportunity
+/// Break rules (Excel's wrap-text behaviour):
+/// - Explicit `\n` (and `\r\n`) always start a new line
+/// - A line may break after whitespace, and after a hyphen inside a word
 /// - CJK characters are individual break opportunities
-/// - No hyphenation
+/// - Trailing whitespace does not count toward the width of a line
+/// - A word wider than `max_width` is broken between characters
 pub fn wrap_text(face: &Face<'_>, font_size: f32, text: &str, max_width: f32) -> usize {
     if text.is_empty() || max_width <= 0.0 {
         return 1;
@@ -18,6 +20,7 @@ pub fn wrap_text(face: &Face<'_>, font_size: f32, text: &str, max_width: f32) ->
 
     // First split on explicit newlines
     for paragraph in text.split('\n') {
+        let paragraph = paragraph.strip_suffix('\r').unwrap_or(paragraph);
         if paragraph.is_empty() {
             total_lines += 1;
             continue;
@@ -71,65 +74,76 @@ fn paragraph_line_starts(
     text: &str,
     max_width: f32,
 ) -> Vec<usize> {
-    let mut starts = vec![0];
-
-    // Collect break opportunities
+    let fits = |from: usize, to: usize| {
+        measure_text_width(face, font_size, text[from..to].trim_end()) <= max_width
+    };
     let breaks = find_break_opportunities(text);
+    let mut starts = vec![0];
+    let mut start = 0;
 
-    if breaks.is_empty() {
-        // No break opportunities — single line (might overflow)
-        return starts;
-    }
-
-    let mut line_start = 0;
-
-    // Append end-of-text as a virtual checkpoint so we also detect overflow
-    // that occurs between the last break opportunity and the end of the string.
-    let checkpoints: Vec<usize> = breaks
-        .iter()
-        .copied()
-        .chain(std::iter::once(text.len()))
-        .collect();
-
-    for &check_pos in &checkpoints {
-        if check_pos <= line_start {
-            continue;
+    loop {
+        // Last break opportunity that keeps the line within the width. Every
+        // scan stops at the first overflow, so a line costs about its own
+        // length to measure, never the rest of the paragraph.
+        let mut next = None;
+        let mut overflowed = false;
+        for &bp in breaks.iter().filter(|&&bp| bp > start && bp < text.len()) {
+            if fits(start, bp) {
+                next = Some(bp);
+            } else {
+                overflowed = true;
+                break;
+            }
         }
-        let segment = &text[line_start..check_pos];
-        let width = measure_text_width(face, font_size, segment);
-
-        if width > max_width {
-            // Find the last break that fits within max_width
-            let mut last_fit = line_start;
-            for &bp in &breaks {
-                if bp <= line_start {
-                    continue;
-                }
-                if bp > check_pos {
-                    break;
-                }
-                let seg = &text[line_start..bp];
-                if measure_text_width(face, font_size, seg) <= max_width {
-                    last_fit = bp;
+        // No later break overflowed, so only the final unbreakable stretch can:
+        // grow it a character at a time until it overflows or ends.
+        let mut last_char_fit = None;
+        if !overflowed {
+            let from = next.unwrap_or(start);
+            let mut rest_fits = true;
+            for end in char_ends(text, from) {
+                if fits(start, end) {
+                    last_char_fit = Some(end);
                 } else {
+                    rest_fits = false;
                     break;
                 }
             }
-
-            if last_fit > line_start {
-                line_start = last_fit;
-                starts.push(line_start);
-            } else if check_pos < text.len() {
-                // Word is wider than max_width — force break at current position
-                line_start = check_pos;
-                starts.push(line_start);
+            if rest_fits {
+                break;
             }
-            // If check_pos == text.len() and no break fits, remaining text
-            // overflows on the current line (no character-level breaking).
         }
+        // Prefer the last fitting break. Otherwise the word is wider than the
+        // cell, so break between characters, keeping at least one per line.
+        let next = next.unwrap_or_else(|| {
+            last_char_fit.unwrap_or_else(|| {
+                let mut ends = char_ends(text, start);
+                let mut end = ends.next().unwrap_or(text.len());
+                for candidate in ends {
+                    if fits(start, candidate) {
+                        end = candidate;
+                    } else {
+                        break;
+                    }
+                }
+                end
+            })
+        });
+        if next >= text.len() || text[next..].chars().all(char::is_whitespace) {
+            break;
+        }
+        start = next;
+        starts.push(start);
     }
 
     starts
+}
+
+/// Byte offsets just after each character of `text[from..]`.
+fn char_ends(text: &str, from: usize) -> impl Iterator<Item = usize> + '_ {
+    text[from..]
+        .char_indices()
+        .map(move |(i, c)| from + i + c.len_utf8())
 }
 
 /// Find byte positions in `text` where a line break is allowed.
@@ -137,10 +151,12 @@ fn paragraph_line_starts(
 fn find_break_opportunities(text: &str) -> Vec<usize> {
     let mut breaks = Vec::new();
     let mut last_was_space = false;
+    let mut prev: Option<char> = None;
+    let mut chars = text.char_indices().peekable();
 
-    for (i, c) in text.char_indices() {
-        let len = c.len_utf8();
-        let end = i + len;
+    while let Some((i, c)) = chars.next() {
+        let end = i + c.len_utf8();
+        let next = chars.peek().map(|&(_, n)| n);
 
         if c.is_whitespace() {
             // Break after whitespace
@@ -155,8 +171,16 @@ fn find_break_opportunities(text: &str) -> Vec<usize> {
             breaks.push(end);
             last_was_space = false;
         } else {
+            // Break after a hyphen between two word characters ("in-network").
+            if c == '-'
+                && prev.is_some_and(char::is_alphanumeric)
+                && next.is_some_and(char::is_alphanumeric)
+            {
+                breaks.push(end);
+            }
             last_was_space = false;
         }
+        prev = Some(c);
     }
 
     breaks.sort_unstable();
@@ -243,15 +267,16 @@ mod tests {
         let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
         let max_width = char_w * 5.0;
 
+        // Excel breaks a word wider than the cell between characters.
         assert_eq!(
             wrap_text(&face, 16.0, "AAAAAAAAAA", max_width),
-            1,
-            "Unbreakable word should be 1 line"
+            2,
+            "10-char word in a 5-char cell breaks into 2 lines"
         );
         assert_eq!(
             wrap_text(&face, 16.0, "AAAAAAAAAA AAAAAAAAAA", max_width),
-            2,
-            "Two overflowing words should force-break to 2 lines"
+            4,
+            "Two overflowing words break into 4 lines"
         );
     }
 
@@ -367,5 +392,75 @@ mod tests {
                 "count at {width}"
             );
         }
+    }
+
+    #[test]
+    fn wrap_lines_breaks_overlong_words_between_characters() {
+        let face = face_for("Liberation Mono");
+        let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
+        let lines = wrap_lines(&face, 16.0, "Healthcare plans", char_w * 7.5);
+        assert_eq!(lines, vec!["Healthc", "are ", "plans"]);
+        // A cell narrower than one character still makes progress.
+        let lines = wrap_lines(&face, 16.0, "abc", char_w * 0.5);
+        assert_eq!(lines, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn wrap_lines_breaks_after_hyphens_inside_words() {
+        let face = face_for("Liberation Mono");
+        let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
+        assert_eq!(
+            wrap_lines(&face, 16.0, "2026-03-31", char_w * 8.5),
+            vec!["2026-03-", "31"]
+        );
+        assert_eq!(
+            wrap_lines(&face, 16.0, "in-network care", char_w * 11.5),
+            vec!["in-network ", "care"]
+        );
+        // A leading or spaced dash is not a break point.
+        assert_eq!(wrap_lines(&face, 16.0, "-5", char_w * 1.5), vec!["-", "5"]);
+    }
+
+    #[test]
+    fn trailing_spaces_do_not_force_a_break() {
+        let face = face_for("Liberation Mono");
+        let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
+        // "AAAA " is 5 chars but fits a 4.5-char cell because the space is trailing.
+        assert_eq!(wrap_text(&face, 16.0, "AAAA BBBB", char_w * 4.5), 2);
+        assert_eq!(wrap_text(&face, 16.0, "AAAA   ", char_w * 4.5), 1);
+    }
+
+    #[test]
+    fn crlf_and_lf_count_the_same_lines() {
+        let face = face_for("Carlito");
+        for width in [10.0_f32, 30.0, 60.0, 120.0] {
+            assert_eq!(
+                wrap_text(&face, 11.0, "word1 word2\r\nword3 word4", width),
+                wrap_text(&face, 11.0, "word1 word2\nword3 word4", width),
+                "width {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn long_text_wraps_in_bounded_time() {
+        let face = face_for("Carlito");
+        // Excel's 32,767-character cell limit in a narrow column. Debug builds
+        // shape text far more slowly, so they check a shorter text.
+        let chars = if cfg!(debug_assertions) {
+            4_096
+        } else {
+            32_767
+        };
+        let words = "funding ".repeat(chars / 8);
+        let word = "x".repeat(chars);
+        let started = std::time::Instant::now();
+        assert!(wrap_text(&face, 11.0, &words, 56.0) > chars / 64);
+        assert!(wrap_text(&face, 11.0, &word, 56.0) > chars / 16);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 }

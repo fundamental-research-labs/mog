@@ -1235,19 +1235,34 @@ impl Host {
                             code: "InvalidObjectPath",
                             message: "The range object is not available.".to_string(),
                         })?;
-                    if range_has_unbounded_dimension(&range)? {
-                        return Err(BatchError {
+                    let format = if range_has_unbounded_dimension(&range)? {
+                        // Whole rows, columns and sheets only support autofit,
+                        // which measures the used part of the range.
+                        if kind != "format" {
+                            return Err(BatchError {
+                                code: "InvalidArgument",
+                                message: "Range formatting requires a bounded range.".to_string(),
+                            });
+                        }
+                        let (start_row, start_column, end_row, end_column) =
+                            parsed_range(&range)?.bounds();
+                        let address = RangeAddress::Cells {
+                            start_row,
+                            start_column,
+                            end_row,
+                            end_column,
+                        }
+                        .to_a1();
+                        FormatRef::autofit_only(range.sheet, address).map_err(format_error)?
+                    } else {
+                        let address = range.address.ok_or_else(|| BatchError {
                             code: "InvalidArgument",
-                            message: "Range formatting requires a bounded range.".to_string(),
-                        });
-                    }
-                    let address = range.address.ok_or_else(|| BatchError {
-                        code: "InvalidArgument",
-                        message: "Range formatting cannot be used on an unbounded worksheet range"
-                            .to_string(),
-                    })?;
-                    let format =
-                        FormatRef::new(range.sheet, address, &kind).map_err(format_error)?;
+                            message:
+                                "Range formatting cannot be used on an unbounded worksheet range"
+                                    .to_string(),
+                        })?;
+                        FormatRef::new(range.sheet, address, &kind).map_err(format_error)?
+                    };
                     self.formats
                         .lock()
                         .expect("formats lock")

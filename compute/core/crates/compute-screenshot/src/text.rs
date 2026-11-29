@@ -5,6 +5,16 @@ use ttf_parser::GlyphId;
 
 use crate::canvas::SheetCanvas;
 
+/// CSS pixels per typographic point. Sheet geometry is in 96-dpi pixels
+/// (64px default column, 20px default row, as in Excel), so a font size in
+/// points must be converted before text is drawn or measured against it.
+pub const PX_PER_PT: f32 = 96.0 / 72.0;
+
+/// Font size in pixels for a format's size in points (default 11 pt).
+pub fn font_px(points: Option<f64>) -> f32 {
+    points.unwrap_or(11.0) as f32 * PX_PER_PT
+}
+
 pub struct TextRun<'a> {
     pub font_size: f32,
     pub text: &'a str,

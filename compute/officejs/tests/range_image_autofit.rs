@@ -224,3 +224,141 @@ fn autofit_columns_and_rows_size_to_content() {
     assert_eq!(value["empty"]["width"].as_f64().unwrap(), before_w);
     assert_eq!(value["empty"]["height"].as_f64().unwrap(), 15.0);
 }
+
+#[test]
+fn autofit_skips_empty_spacer_columns_and_works_on_whole_rows() {
+    let workbook = blank_workbook();
+    let value = run(
+        &workbook,
+        &format!(
+            r##"
+            return await Excel.run(async context => {{
+              const sheet = context.workbook.worksheets.getItem("Sheet1");
+              sheet.getRange("A1").values = [["{LONG_TEXT}"]];
+              sheet.getRange("C1").values = [["{LONG_TEXT}"]];
+              // Formatting alone does not make a column worth measuring.
+              sheet.getRange("A1:E1").format.fill.color = "#DDEEFF";
+              sheet.getRange("A2").values = [["{LONG_TEXT}"]];
+              sheet.getRange("A2").format.wrapText = true;
+              sheet.getRange("A1:E1").format.autofitColumns();
+              sheet.getRange("2:2").format.autofitRows();
+              const widths = ["A1", "B1", "C1", "E1"].map(a => {{
+                const r = sheet.getRange(a);
+                r.format.load("columnWidth");
+                return r;
+              }});
+              const row2 = sheet.getRange("A2");
+              row2.format.load("rowHeight");
+              await context.sync();
+              return {{
+                widths: widths.map(r => r.format.columnWidth),
+                row2: row2.format.rowHeight
+              }};
+            }});
+            "##
+        ),
+    );
+    let widths: Vec<f64> = value["widths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_f64().unwrap())
+        .collect();
+    let default = widths[1];
+    assert!(widths[0] > default * 2.0, "A fits its text: {widths:?}");
+    assert!(widths[2] > default * 2.0, "C fits its text: {widths:?}");
+    assert_eq!(widths[1], default, "empty spacer B keeps its width");
+    assert_eq!(widths[3], default, "formatted-only E keeps its width");
+    assert!(
+        value["row2"].as_f64().unwrap() > 15.0,
+        "whole-row autofitRows"
+    );
+}
+
+#[test]
+fn whole_column_format_allows_only_autofit() {
+    let workbook = blank_workbook();
+    let value = run(
+        &workbook,
+        r#"
+        return await Excel.run(async context => {
+          const sheet = context.workbook.worksheets.getItem("Sheet1");
+          const codes = [];
+          for (const apply of [
+            () => { sheet.getRange("A:A").format.wrapText = true; },
+            () => { sheet.getRange("A:A").format.font.bold = true; },
+            () => { sheet.getRange("A:A").format.load("columnWidth"); },
+          ]) {
+            try {
+              apply();
+              await context.sync();
+              codes.push("ok");
+            } catch (error) {
+              codes.push(error.code + ": " + error.message);
+            }
+          }
+          sheet.getRange("A:C").format.autofitColumns();
+          sheet.getRange("1:3").format.autofitRows();
+          await context.sync();
+          return codes;
+        });
+        "#,
+    );
+    for code in value.as_array().unwrap() {
+        assert_eq!(
+            code.as_str().unwrap(),
+            "InvalidArgument: Range formatting requires a bounded range."
+        );
+    }
+}
+
+#[test]
+fn get_image_accepts_200_columns_and_caps_the_longest_side() {
+    let workbook = blank_workbook();
+    let value = run(
+        &workbook,
+        r#"
+        return await Excel.run(async context => {
+          const sheet = context.workbook.worksheets.getItem("Sheet1");
+          sheet.getRange("A1").values = [["x"]];
+          const wide = sheet.getRange("A1:GR1").getImage();
+          const tall = sheet.getRange("A1:A1000").getImage();
+          await context.sync();
+          return { wide: wide.value, tall: tall.value };
+        });
+        "#,
+    );
+    let (wide_w, _) = png_size(value["wide"].as_str().unwrap());
+    let (_, tall_h) = png_size(value["tall"].as_str().unwrap());
+    assert!(wide_w <= 4_096, "200 columns scale to fit: {wide_w}");
+    assert!(tall_h <= 4_096, "1,000 rows scale to fit: {tall_h}");
+}
+
+#[test]
+fn get_image_sizes_rows_from_wrapped_text_outside_the_capture() {
+    let workbook = blank_workbook();
+    let value = run(
+        &workbook,
+        &format!(
+            r##"
+            return await Excel.run(async context => {{
+              const sheet = context.workbook.worksheets.getItem("Sheet1");
+              sheet.getRange("A1:A2").values = [["a"], ["b"]];
+              sheet.getRange("D1").values = [["{LONG_TEXT}"]];
+              sheet.getRange("D1").format.wrapText = true;
+              const withNote = sheet.getRange("A1:A2").getImage();
+              sheet.getRange("D1").format.wrapText = false;
+              const withoutWrap = sheet.getRange("A1:A2").getImage();
+              await context.sync();
+              return {{ withNote: withNote.value, withoutWrap: withoutWrap.value }};
+            }});
+            "##
+        ),
+    );
+    let (_, tall) = png_size(value["withNote"].as_str().unwrap());
+    let (_, short) = png_size(value["withoutWrap"].as_str().unwrap());
+    assert!(
+        tall > short + 30,
+        "row 1 grows for wrapped text in D1 even though only A is captured: {tall} vs {short}"
+    );
+}

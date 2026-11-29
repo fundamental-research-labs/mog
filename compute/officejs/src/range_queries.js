@@ -16,6 +16,7 @@
   Excel.Range.prototype.findOrNullObject = function (text, criteria) { return request(this, "find", [text, criteria], true); };
   Excel.Range.prototype.replaceAll = function (text, replacement, criteria) { return request(this, "replace", [text, replacement, criteria], false, true); };
   Excel.Worksheet.prototype.replaceAll = function (text, replacement, criteria) { return request(this, "replace", [text, replacement, criteria], false, true); };
+  Excel.Range.prototype.getImage = function () { return request(this, "image", [], false, true); };
   Excel.Range.prototype.getIntersectionOrNullObject = function (anotherRange) {
     if (anotherRange instanceof Excel.Range) {
       if (anotherRange.context !== this.context) throw new global.OfficeExtension.Error({ code: "InvalidRequestContext", message: "The range belongs to another context." });

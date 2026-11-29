@@ -56,6 +56,28 @@ impl ComputeEngine {
             exc_end_col,
         );
 
+        // Rows without a stored height are sized by Excel on open to fit their
+        // wrapped text; draw them that way rather than at the default height.
+        let grid = self.stores.grid_indexes.get(sheet_id);
+        let auto_height: Vec<bool> = (start_row..exc_end_row)
+            .map(|row| {
+                crate::storage::sheet::dimensions::get_row_height_explicit(
+                    &self.stores.storage,
+                    sheet_id,
+                    row,
+                    grid,
+                )
+                .is_none()
+            })
+            .collect();
+        compute_screenshot::fit_wrapped_rows(
+            &mut viewport_data,
+            self.stores
+                .font_db
+                .get_or_init(compute_text_measurement::FontDb::with_defaults),
+            &auto_height,
+        );
+
         // build_position_array now emits viewport_rows + 1 entries — the
         // trailing entry is the sentinel (top edge of `exc_end_row`), which
         // the renderer needs to know the bottom edge of the last cell. No

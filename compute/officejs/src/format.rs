@@ -22,8 +22,9 @@ pub(crate) struct FormatRef {
     sheet: Sheet,
     address: String,
     kind: FormatKind,
-    /// Bound from a whole row, column or sheet: only autofit is allowed.
-    autofit_only: bool,
+    /// Bound from a whole row, column or sheet: only autofit and layout
+    /// (column width, and row height outside whole columns) are allowed.
+    whole_range: bool,
 }
 
 impl FormatRef {
@@ -42,26 +43,50 @@ impl FormatRef {
             sheet,
             address,
             kind,
-            autofit_only: false,
+            whole_range: false,
         })
     }
 
     /// RangeFormat for a whole row, column or sheet. Office.js scripts call
-    /// `getRange("A:A").format.autofitColumns()`; every other property still
+    /// `getRange("A:A").format.columnWidth = 120` and
+    /// `getRange("A:A").format.autofitColumns()`; cell formatting still
     /// requires a bounded range.
-    pub(crate) fn autofit_only(sheet: Sheet, address: String) -> Result<Self, FormatError> {
+    pub(crate) fn whole_range(sheet: Sheet, address: String) -> Result<Self, FormatError> {
         Ok(Self {
-            autofit_only: true,
+            whole_range: true,
             ..Self::new(sheet, address, "format")?
         })
+    }
+
+    /// Whole-range properties are layout and autofit. Row height on a range
+    /// spanning every row (whole columns or the sheet) would touch every row
+    /// of the sheet, so it is refused.
+    fn check_whole_range(&self, property: &str) -> Result<(), FormatError> {
+        if !self.whole_range {
+            return Ok(());
+        }
+        match property {
+            "columnWidth" | "autofitColumns" | "autofitRows" => Ok(()),
+            "rowHeight" => {
+                let (start_row, _, end_row, _) = self.bounds()?;
+                if end_row - start_row + 1 >= crate::range_navigation::EXCEL_MAX_ROWS {
+                    Err(invalid(
+                        "rowHeight cannot be used on whole columns or the whole sheet; use a range of rows such as \"1:20\" or cells such as \"A1:A20\"",
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Err(unbounded()),
+        }
     }
 
     pub(crate) fn load(
         &self,
         properties: &[String],
     ) -> Result<HashMap<String, Value>, FormatError> {
-        if self.autofit_only {
-            return Err(unbounded());
+        for property in properties {
+            self.check_whole_range(property)?;
         }
         let (start_row, start_col, end_row, end_col) = self.bounds()?;
         let mut result = HashMap::new();
@@ -109,9 +134,7 @@ impl FormatRef {
     }
 
     pub(crate) fn set(&self, property: &str, value: &Value) -> Result<(), FormatError> {
-        if self.autofit_only && !matches!(property, "autofitColumns" | "autofitRows") {
-            return Err(unbounded());
-        }
+        self.check_whole_range(property)?;
         if self.kind == FormatKind::Format && property == "adjustIndent" {
             let amount = value
                 .as_i64()

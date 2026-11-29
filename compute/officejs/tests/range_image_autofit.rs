@@ -276,40 +276,85 @@ fn autofit_skips_empty_spacer_columns_and_works_on_whole_rows() {
 }
 
 #[test]
-fn whole_column_format_allows_only_autofit() {
+fn whole_range_format_allows_layout_and_autofit_only() {
     let workbook = blank_workbook();
     let value = run(
         &workbook,
         r#"
         return await Excel.run(async context => {
           const sheet = context.workbook.worksheets.getItem("Sheet1");
-          const codes = [];
-          for (const apply of [
-            () => { sheet.getRange("A:A").format.wrapText = true; },
-            () => { sheet.getRange("A:A").format.font.bold = true; },
-            () => { sheet.getRange("A:A").format.load("columnWidth"); },
-          ]) {
+          const attempt = async apply => {
             try {
               apply();
               await context.sync();
-              codes.push("ok");
+              return "ok";
             } catch (error) {
-              codes.push(error.code + ": " + error.message);
+              return error.code + ": " + error.message;
             }
+          };
+          const refused = [];
+          for (const apply of [
+            () => { sheet.getRange("A:A").format.wrapText = true; },
+            () => { sheet.getRange("A:A").format.font.bold = true; },
+            () => { sheet.getRange("A:A").format.load("wrapText"); },
+          ]) {
+            refused.push(await attempt(apply));
           }
+          const columnRowHeight = await attempt(() => {
+            sheet.getRange("A:A").format.rowHeight = 30;
+          });
+          const sheetRowHeight = await attempt(() => {
+            sheet.getRange().format.load("rowHeight");
+          });
+
+          sheet.getRange("B:C").format.columnWidth = 120;
+          sheet.getRange("2:3").format.rowHeight = 30;
           sheet.getRange("A:C").format.autofitColumns();
           sheet.getRange("1:3").format.autofitRows();
           await context.sync();
-          return codes;
+
+          const wholeB = sheet.getRange("B:B");
+          const cellC = sheet.getRange("C5");
+          const wholeRow2 = sheet.getRange("2:2");
+          const cellA3 = sheet.getRange("A3");
+          const cellD = sheet.getRange("D1");
+          wholeB.format.load("columnWidth");
+          cellC.format.load("columnWidth");
+          wholeRow2.format.load("rowHeight");
+          cellA3.format.load("rowHeight");
+          cellD.format.load("columnWidth");
+          await context.sync();
+          return {
+            refused,
+            columnRowHeight,
+            sheetRowHeight,
+            wholeB: wholeB.format.columnWidth,
+            cellC: cellC.format.columnWidth,
+            wholeRow2: wholeRow2.format.rowHeight,
+            cellA3: cellA3.format.rowHeight,
+            cellD: cellD.format.columnWidth,
+          };
         });
         "#,
     );
-    for code in value.as_array().unwrap() {
+    for code in value["refused"].as_array().unwrap() {
         assert_eq!(
             code.as_str().unwrap(),
             "InvalidArgument: Range formatting requires a bounded range."
         );
     }
+    for key in ["columnRowHeight", "sheetRowHeight"] {
+        let message = value[key].as_str().unwrap();
+        assert!(
+            message.starts_with("InvalidArgument: rowHeight cannot be used on whole columns"),
+            "{key}: {message}"
+        );
+    }
+    assert_eq!(value["wholeB"], 120.0);
+    assert_eq!(value["cellC"], 120.0, "B:C width reaches every row of C");
+    assert_eq!(value["wholeRow2"], 30.0);
+    assert_eq!(value["cellA3"], 30.0, "2:3 height reaches every column of row 3");
+    assert_ne!(value["cellD"], 120.0, "D keeps its width");
 }
 
 #[test]

@@ -1236,8 +1236,9 @@ impl Host {
                             message: "The range object is not available.".to_string(),
                         })?;
                     let format = if range_has_unbounded_dimension(&range)? {
-                        // Whole rows, columns and sheets only support autofit,
-                        // which measures the used part of the range.
+                        // Whole rows, columns and sheets support column width,
+                        // row height on whole rows, and autofit, which measures
+                        // the used part of the range.
                         if kind != "format" {
                             return Err(BatchError {
                                 code: "InvalidArgument",
@@ -1253,7 +1254,7 @@ impl Host {
                             end_column,
                         }
                         .to_a1();
-                        FormatRef::autofit_only(range.sheet, address).map_err(format_error)?
+                        FormatRef::whole_range(range.sheet, address).map_err(format_error)?
                     } else {
                         let address = range.address.ok_or_else(|| BatchError {
                             code: "InvalidArgument",

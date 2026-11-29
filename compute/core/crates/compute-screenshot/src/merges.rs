@@ -169,7 +169,14 @@ fn render_merge_text(canvas: &mut SheetCanvas, merge_text: MergeText<'_>) {
         })
         .unwrap_or(colors::BLACK);
 
-    let lines = text::hard_lines(merge_text.text);
+    let lines = text::cell_lines(
+        &buzz_face,
+        font_size,
+        merge_text.text,
+        format.wrap_text.unwrap_or(false),
+        rect.w,
+        CELL_PADDING,
+    );
     let line_widths: Vec<f32> = lines
         .iter()
         .map(|line| text::measure_text_advance(&buzz_face, font_size, line))

@@ -22,6 +22,31 @@ pub fn hard_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Lines to draw for a cell's text.
+///
+/// Wrapped cells break at the same points the autofit row-height measurement
+/// uses (`compute_text_measurement::wrap_lines`), inside the cell width minus
+/// horizontal padding, so a fitted row always holds exactly the drawn lines.
+/// Unwrapped cells keep only their explicit line breaks. Trailing whitespace at
+/// a soft break is dropped so alignment matches the visible text.
+pub fn cell_lines<'a>(
+    face: &Face<'_>,
+    font_size: f32,
+    text: &'a str,
+    wrap: bool,
+    cell_width: f32,
+    padding: f32,
+) -> Vec<&'a str> {
+    let wrap_width = cell_width - padding * 2.0;
+    if !wrap || wrap_width <= 0.0 {
+        return hard_lines(text);
+    }
+    compute_text_measurement::wrap_lines(face, font_size, text, wrap_width)
+        .into_iter()
+        .map(|line| line.trim_end_matches([' ', '\t']))
+        .collect()
+}
+
 /// Outline builder adapter: converts ttf-parser glyph outlines to tiny-skia paths.
 struct OutlineAdapter {
     builder: PathBuilder,
@@ -330,5 +355,42 @@ mod tests {
         let lh = line_height_px(&face, 11.0);
         assert!(asc > 0.0);
         assert!(lh > asc, "line_height should be > ascender");
+    }
+
+    #[test]
+    fn cell_lines_wraps_only_when_wrap_is_on() {
+        let db = compute_text_measurement::FontDb::with_defaults();
+        let (_, entry) = db.resolve("Carlito").unwrap();
+        let face = entry.face().unwrap();
+        let text = "Managed care; value-based care";
+        assert_eq!(cell_lines(&face, 11.0, text, false, 40.0, 4.0), vec![text]);
+        let wrapped = cell_lines(&face, 11.0, text, true, 40.0, 4.0);
+        assert!(
+            wrapped.len() > 2,
+            "narrow wrapped cell should break: {wrapped:?}"
+        );
+        assert!(wrapped.iter().all(|line| !line.ends_with(' ')));
+        assert_eq!(wrapped.concat().replace(' ', ""), text.replace(' ', ""));
+        assert_eq!(cell_lines(&face, 11.0, text, true, 1000.0, 4.0), vec![text]);
+    }
+
+    #[test]
+    fn cell_lines_line_count_matches_autofit_measurement() {
+        let db = compute_text_measurement::FontDb::with_defaults();
+        let (_, entry) = db.resolve("Carlito").unwrap();
+        let face = entry.face().unwrap();
+        let text = "2027 funding is better than the advance notice implied";
+        for width in [30.0_f32, 64.0, 90.0, 200.0] {
+            let lines = cell_lines(&face, 11.0, text, true, width, 4.0);
+            let line_h = compute_text_measurement::measure_line_height(&face, 11.0);
+            let fitted = compute_text_measurement::measure_cell_height(
+                &db, "Carlito", 11.0, false, false, true, text, width,
+            );
+            assert_eq!(
+                ((fitted - 8.0) / line_h).round() as usize,
+                lines.len(),
+                "width {width}"
+            );
+        }
     }
 }

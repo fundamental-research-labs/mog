@@ -202,6 +202,12 @@
   RangeFormat.prototype.adjustIndent = function (amount) {
     this.context._queue.push({ op: "set", id: this._id, property: "adjustIndent", value: amount });
   };
+  RangeFormat.prototype.autofitColumns = function () {
+    this.context._queue.push({ op: "set", id: this._id, property: "autofitColumns", value: null });
+  };
+  RangeFormat.prototype.autofitRows = function () {
+    this.context._queue.push({ op: "set", id: this._id, property: "autofitRows", value: null });
+  };
   RangeFormat.prototype.set = setProperties;
   RangeFormat.prototype.toJSON = toJSON;
   defineScalars(RangeFormat, [

@@ -30,15 +30,57 @@ pub fn wrap_text(face: &Face<'_>, font_size: f32, text: &str, max_width: f32) ->
 
 /// Wrap a single paragraph (no embedded newlines) and return line count.
 fn wrap_paragraph(face: &Face<'_>, font_size: f32, text: &str, max_width: f32) -> usize {
+    paragraph_line_starts(face, font_size, text, max_width).len()
+}
+
+/// Wrap text at `max_width` pixels and return the resulting lines.
+///
+/// Uses exactly the break rules of [`wrap_text`], so a renderer drawing these
+/// lines and an autofit sizing rows from `wrap_text` always agree on the line
+/// count. Explicit `\n` (and `\r\n`) breaks are honored. Each returned line
+/// keeps any trailing whitespace at its soft break; callers drawing text should
+/// trim it before measuring alignment. A non-positive `max_width` returns the
+/// explicit lines unwrapped.
+pub fn wrap_lines<'a>(
+    face: &Face<'_>,
+    font_size: f32,
+    text: &'a str,
+    max_width: f32,
+) -> Vec<&'a str> {
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let paragraph = paragraph.strip_suffix('\r').unwrap_or(paragraph);
+        if paragraph.is_empty() || max_width <= 0.0 {
+            lines.push(paragraph);
+            continue;
+        }
+        let starts = paragraph_line_starts(face, font_size, paragraph, max_width);
+        for (index, &start) in starts.iter().enumerate() {
+            let end = starts.get(index + 1).copied().unwrap_or(paragraph.len());
+            lines.push(&paragraph[start..end]);
+        }
+    }
+    lines
+}
+
+/// Byte offsets where each wrapped line of a single paragraph starts.
+/// The first entry is always 0.
+fn paragraph_line_starts(
+    face: &Face<'_>,
+    font_size: f32,
+    text: &str,
+    max_width: f32,
+) -> Vec<usize> {
+    let mut starts = vec![0];
+
     // Collect break opportunities
     let breaks = find_break_opportunities(text);
 
     if breaks.is_empty() {
         // No break opportunities — single line (might overflow)
-        return 1;
+        return starts;
     }
 
-    let mut lines = 1;
     let mut line_start = 0;
 
     // Append end-of-text as a virtual checkpoint so we also detect overflow
@@ -76,18 +118,18 @@ fn wrap_paragraph(face: &Face<'_>, font_size: f32, text: &str, max_width: f32) -
 
             if last_fit > line_start {
                 line_start = last_fit;
-                lines += 1;
+                starts.push(line_start);
             } else if check_pos < text.len() {
                 // Word is wider than max_width — force break at current position
                 line_start = check_pos;
-                lines += 1;
+                starts.push(line_start);
             }
             // If check_pos == text.len() and no break fits, remaining text
             // overflows on the current line (no character-level breaking).
         }
     }
 
-    lines
+    starts
 }
 
 /// Find byte positions in `text` where a line break is allowed.
@@ -256,5 +298,55 @@ mod tests {
 
         let lines = wrap_text(&face, 16.0, "AAAA AAAA AAAA AAAA", max_width);
         assert_eq!(lines, 2, "4 words fitting 2-per-line should be 2 lines");
+    }
+
+    #[test]
+    fn wrap_lines_agree_with_wrap_text_count() {
+        let face = face_for("Carlito");
+        let samples = [
+            "",
+            "Hi",
+            "Managed care; value-based care",
+            "2027 funding is better than the advance notice implied",
+            "AAA AAA\nBBB BBB",
+            "line one\r\nline two",
+            "Hi你好世界",
+        ];
+        for width in [20.0, 40.0, 63.0, 120.0, 1000.0] {
+            for text in samples {
+                let lines = wrap_lines(&face, 14.67, text, width);
+                assert_eq!(
+                    lines.len(),
+                    wrap_text(&face, 14.67, text, width),
+                    "line count differs for {text:?} at width {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_lines_returns_text_of_each_line() {
+        let face = face_for("Liberation Mono");
+        let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
+        let lines = wrap_lines(&face, 16.0, "AAAA BBBB CCCC\nDD", char_w * 10.5);
+        assert_eq!(lines, vec!["AAAA BBBB ", "CCCC", "DD"]);
+    }
+
+    #[test]
+    fn wrap_lines_strips_carriage_returns_and_keeps_blank_lines() {
+        let face = face_for("Carlito");
+        assert_eq!(
+            wrap_lines(&face, 16.0, "a\r\n\nb", 1000.0),
+            vec!["a", "", "b"]
+        );
+    }
+
+    #[test]
+    fn wrap_lines_non_positive_width_keeps_explicit_lines() {
+        let face = face_for("Carlito");
+        assert_eq!(
+            wrap_lines(&face, 16.0, "one two\nthree", 0.0),
+            vec!["one two", "three"]
+        );
     }
 }

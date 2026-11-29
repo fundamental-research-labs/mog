@@ -135,6 +135,10 @@ impl FormatRef {
         if self.kind == FormatKind::Format && matches!(property, "columnWidth" | "rowHeight") {
             return self.set_layout(property, value);
         }
+        if self.kind == FormatKind::Format && matches!(property, "autofitColumns" | "autofitRows") {
+            return self.autofit(property == "autofitColumns");
+        }
+
         if self.kind == FormatKind::Fill && property == "clear" {
             self.sheet
                 .formats()
@@ -165,6 +169,31 @@ impl FormatRef {
                 Vec::new(),
             )
             .map_err(engine)?;
+        Ok(())
+    }
+
+    /// Office.js `autofitColumns()` / `autofitRows()`: size the range's
+    /// columns or rows to their content. Only the used part of the range is
+    /// measured, so whole-column or whole-row ranges stay cheap; a range with
+    /// no content is left unchanged.
+    fn autofit(&self, columns: bool) -> Result<(), FormatError> {
+        let Some((start_row, start_col, end_row, end_col)) = self
+            .sheet
+            .used_range_bounds(self.address.as_str(), false)
+            .map_err(engine)?
+        else {
+            return Ok(());
+        };
+        let layout = self.sheet.layout();
+        if columns {
+            layout
+                .auto_fit_columns((start_col..=end_col).collect())
+                .map_err(engine)?;
+        } else {
+            layout
+                .auto_fit_rows((start_row..=end_row).collect())
+                .map_err(engine)?;
+        }
         Ok(())
     }
 

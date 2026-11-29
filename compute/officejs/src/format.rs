@@ -22,6 +22,8 @@ pub(crate) struct FormatRef {
     sheet: Sheet,
     address: String,
     kind: FormatKind,
+    /// Bound from a whole row, column or sheet: only autofit is allowed.
+    autofit_only: bool,
 }
 
 impl FormatRef {
@@ -40,6 +42,17 @@ impl FormatRef {
             sheet,
             address,
             kind,
+            autofit_only: false,
+        })
+    }
+
+    /// RangeFormat for a whole row, column or sheet. Office.js scripts call
+    /// `getRange("A:A").format.autofitColumns()`; every other property still
+    /// requires a bounded range.
+    pub(crate) fn autofit_only(sheet: Sheet, address: String) -> Result<Self, FormatError> {
+        Ok(Self {
+            autofit_only: true,
+            ..Self::new(sheet, address, "format")?
         })
     }
 
@@ -47,6 +60,9 @@ impl FormatRef {
         &self,
         properties: &[String],
     ) -> Result<HashMap<String, Value>, FormatError> {
+        if self.autofit_only {
+            return Err(unbounded());
+        }
         let (start_row, start_col, end_row, end_col) = self.bounds()?;
         let mut result = HashMap::new();
         for property in properties {
@@ -93,6 +109,9 @@ impl FormatRef {
     }
 
     pub(crate) fn set(&self, property: &str, value: &Value) -> Result<(), FormatError> {
+        if self.autofit_only && !matches!(property, "autofitColumns" | "autofitRows") {
+            return Err(unbounded());
+        }
         if self.kind == FormatKind::Format && property == "adjustIndent" {
             let amount = value
                 .as_i64()
@@ -173,26 +192,40 @@ impl FormatRef {
     }
 
     /// Office.js `autofitColumns()` / `autofitRows()`: size the range's
-    /// columns or rows to their content. Only the used part of the range is
-    /// measured, so whole-column or whole-row ranges stay cheap; a range with
-    /// no content is left unchanged.
+    /// columns or rows to their content. Only columns or rows that hold a
+    /// value are measured, so whole-column ranges stay cheap and empty spacer
+    /// columns or rows keep their size; a range with no values is unchanged.
     fn autofit(&self, columns: bool) -> Result<(), FormatError> {
         let Some((start_row, start_col, end_row, end_col)) = self
             .sheet
-            .used_range_bounds(self.address.as_str(), false)
+            .used_range_bounds(self.address.as_str(), true)
             .map_err(engine)?
         else {
             return Ok(());
         };
+        let has_value = |bounds: (u32, u32, u32, u32)| {
+            self.sheet
+                .used_range_bounds(bounds, true)
+                .map(|used| used.is_some())
+                .map_err(engine)
+        };
         let layout = self.sheet.layout();
         if columns {
-            layout
-                .auto_fit_columns((start_col..=end_col).collect())
-                .map_err(engine)?;
+            let mut cols = Vec::new();
+            for col in start_col..=end_col {
+                if has_value((start_row, col, end_row, col))? {
+                    cols.push(col);
+                }
+            }
+            layout.auto_fit_columns(cols).map_err(engine)?;
         } else {
-            layout
-                .auto_fit_rows((start_row..=end_row).collect())
-                .map_err(engine)?;
+            let mut rows = Vec::new();
+            for row in start_row..=end_row {
+                if has_value((row, start_col, row, end_col))? {
+                    rows.push(row);
+                }
+            }
+            layout.auto_fit_rows(rows).map_err(engine)?;
         }
         Ok(())
     }
@@ -585,6 +618,10 @@ fn unsupported(kind: FormatKind, property: &str) -> FormatError {
         code: "InvalidArgument",
         message: format!("Unsupported {:?} property '{property}'", kind),
     }
+}
+
+fn unbounded() -> FormatError {
+    invalid("Range formatting requires a bounded range.")
 }
 
 fn invalid(message: impl Into<String>) -> FormatError {

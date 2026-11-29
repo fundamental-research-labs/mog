@@ -20,6 +20,8 @@ use crate::storage::engine::stores::EngineStores;
 use crate::storage::properties;
 use crate::storage::sheet::{dimensions, merges};
 
+/// CSS pixels per typographic point (font sizes are stored in points).
+const PX_PER_PT: f32 = 96.0 / 72.0;
 /// Maximum autofit column width in pixels.
 const MAX_AUTOFIT_WIDTH: Pixels = Pixels(500.0);
 /// Maximum autofit row height in pixels (Excel max).
@@ -306,10 +308,12 @@ fn measure_cell_width_for_autofit(
     }
 
     let font_family = effective.font_family.as_deref().unwrap_or("Calibri");
+    // Layout is in 96-dpi pixels; the measurement functions take pixels.
     let font_size = effective
         .font_size
         .map(|s| s.points() as f32)
-        .unwrap_or(11.0);
+        .unwrap_or(11.0)
+        * PX_PER_PT;
     let bold = effective.bold.unwrap_or(false);
     let italic = effective.italic.unwrap_or(false);
     let indent = effective.indent.unwrap_or(0);
@@ -385,10 +389,12 @@ fn measure_cell_height_for_autofit(
     }
 
     let font_family = effective.font_family.as_deref().unwrap_or("Calibri");
+    // Layout is in 96-dpi pixels; the measurement functions take pixels.
     let font_size = effective
         .font_size
         .map(|s| s.points() as f32)
-        .unwrap_or(11.0);
+        .unwrap_or(11.0)
+        * PX_PER_PT;
     let bold = effective.bold.unwrap_or(false);
     let italic = effective.italic.unwrap_or(false);
     let wrap_text = effective.wrap_text.unwrap_or(false);

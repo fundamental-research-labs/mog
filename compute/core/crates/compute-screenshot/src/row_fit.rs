@@ -81,7 +81,7 @@ pub fn fitted_row_heights(
         let Some(face) = entry.face() else {
             continue;
         };
-        let wrap_width = width - compute_text_measurement::cell_measure::CELL_PADDING * 2.0;
+        let wrap_width = width - compute_text_measurement::cell_measure::WRAP_PADDING * 2.0;
         if wrap_width <= 0.0
             || compute_text_measurement::wrap_text(&face, size, text, wrap_width) < 2
         {
@@ -261,7 +261,7 @@ mod tests {
             &face,
             crate::text::font_px(None),
             LONG,
-            48.0 - 2.0 * compute_text_measurement::cell_measure::CELL_PADDING,
+            48.0 - 2.0 * compute_text_measurement::cell_measure::WRAP_PADDING,
         );
         assert!(lines >= 3, "{lines}");
         assert_eq!(heights_of(&d)[0], 20.0 * lines as f64);

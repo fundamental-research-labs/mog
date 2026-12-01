@@ -162,7 +162,6 @@ fn assemble_engine_inner(
             compute,
             cf_cache: FxHashMap::default(),
             font_db: Default::default(),
-            measurement_cache: compute_text_measurement::MeasurementCache::new(),
         },
         history: Default::default(),
         viewport: ViewportService::new(),

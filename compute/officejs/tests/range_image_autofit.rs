@@ -482,9 +482,20 @@ fn autofit_rows_match_excel_row_heights() {
     }
 }
 
-/// Column autofit widths desktop Excel gave East Asian text in Calibri 11
-/// cells, in points.
-const EXCEL_CJK_WIDTHS_PT: [(&str, f64); 4] = [
+/// Column autofit widths desktop Excel 16.0 gave Calibri 11 cells in a
+/// Calibri 11 workbook, in points.
+const EXCEL_COLUMN_WIDTHS_PT: [(&str, f64); 12] = [
+    ("Hello", 30.0),
+    ("Quarterly revenue by", 105.75),
+    ("Quarterly consolidated revenue summary", 203.25),
+    ("Operating expenses excluding one-off gain", 210.0),
+    (
+        "Elevated procedure and acute-care use remains above plan for the third quarter ok",
+        399.0,
+    ),
+    ("1234567890", 57.75),
+    ("1,234,567.89", 61.5),
+    ("QUARTERLY REVENUE SUMMARY", 157.5),
     ("你好世界", 53.25),
     ("日本語のテキストです", 127.5),
     ("한국어 텍스트", 75.75),
@@ -492,9 +503,9 @@ const EXCEL_CJK_WIDTHS_PT: [(&str, f64); 4] = [
 ];
 
 #[test]
-fn autofit_columns_give_east_asian_text_excel_width() {
+fn autofit_columns_match_excel_widths() {
     let workbook = blank_workbook();
-    let texts: Vec<String> = EXCEL_CJK_WIDTHS_PT
+    let texts: Vec<String> = EXCEL_COLUMN_WIDTHS_PT
         .iter()
         .map(|(t, _)| format!("\"{t}\""))
         .collect();
@@ -505,14 +516,15 @@ fn autofit_columns_give_east_asian_text_excel_width() {
             return await Excel.run(async context => {{
               const sheet = context.workbook.worksheets.getItem("Sheet1");
               const texts = [{}];
-              const cols = ["A", "B", "C", "D"];
-              texts.forEach((t, i) => {{ sheet.getRange(cols[i] + "1").values = [[t]]; }});
-              sheet.getRange("A1:D1").format.autofitColumns();
-              const ranges = cols.map(c => {{
-                const r = sheet.getRange(c + "1");
-                r.format.load("columnWidth");
+              const ranges = texts.map((t, i) => {{
+                const r = sheet.getCell(0, i);
+                // Text, as measured in Excel (otherwise "1,234,567.89" is a number).
+                r.numberFormat = [["@"]];
+                r.values = [[t]];
                 return r;
               }});
+              sheet.getRangeByIndexes(0, 0, 1, texts.length).format.autofitColumns();
+              ranges.forEach(r => r.format.load("columnWidth"));
               await context.sync();
               return ranges.map(r => r.format.columnWidth);
             }});
@@ -520,12 +532,12 @@ fn autofit_columns_give_east_asian_text_excel_width() {
             texts.join(", ")
         ),
     );
-    for (i, (text, excel)) in EXCEL_CJK_WIDTHS_PT.iter().enumerate() {
+    for (i, (text, excel)) in EXCEL_COLUMN_WIDTHS_PT.iter().enumerate() {
         let got = value[i].as_f64().unwrap();
-        // Never narrower than Excel beyond rounding (that clips the text), and
-        // at most 8% wider.
+        // Never narrower than Excel (that clips the text), and at most one
+        // digit wider (Calibri 11: 9 px of Excel layout, 6.75 pt).
         assert!(
-            got >= excel - 1.5 && got <= excel * 1.08,
+            got >= *excel && got <= excel + 6.75,
             "{text}: Mog {got} pt, Excel {excel} pt"
         );
     }
@@ -615,4 +627,54 @@ fn autofit_measures_with_the_workbook_normal_font() {
         "20 pt text needs a wider column: {arial_w} vs {calibri_w}"
     );
     assert!(arial_20["height"].as_f64().unwrap() > 22.0, "{arial_20}");
+}
+
+#[test]
+fn autofit_rows_use_excel_row_limits() {
+    // Excel caps a row at 409 pt (545 px), and fits a lone 8 pt line to
+    // 11.25 pt when the Normal font is smaller (measured in desktop Excel with
+    // a Calibri 6 pt Normal font). Both were in pixels before: 409 px and a
+    // 16 px floor.
+    let tall = run(
+        &blank_workbook(),
+        &format!(
+            r#"
+            return await Excel.run(async context => {{
+              const sheet = context.workbook.worksheets.getItem("Sheet1");
+              const a = sheet.getRange("A1");
+              a.values = [["{}"]];
+              a.format.wrapText = true;
+              sheet.getRange("1:1").format.autofitRows();
+              a.format.load("rowHeight");
+              await context.sync();
+              return a.format.rowHeight;
+            }});
+            "#,
+            LONG_TEXT.repeat(20)
+        ),
+    );
+    let tall = tall.as_f64().unwrap();
+    assert!((tall - 409.0).abs() < 0.01, "409 pt cap: {tall}");
+
+    let small = run(
+        &workbook_with_normal_font("Calibri", 6),
+        r#"
+        return await Excel.run(async context => {
+          const sheet = context.workbook.worksheets.getItem("Sheet1");
+          const cells = sheet.getRange("A1:B1");
+          cells.format.font.name = "Calibri";
+          cells.format.font.size = 8;
+          sheet.getRange("1:1").format.autofitRows();
+          const a = sheet.getRange("A1");
+          a.format.load("rowHeight");
+          await context.sync();
+          return a.format.rowHeight;
+        });
+        "#,
+    );
+    assert_eq!(
+        small.as_f64().unwrap(),
+        11.25,
+        "8 pt line in a 6 pt workbook"
+    );
 }

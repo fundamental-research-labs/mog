@@ -225,7 +225,8 @@ fn render_cell_text(canvas: &mut SheetCanvas, cell_text: CellText<'_>) {
         cell_text.text,
         format.wrap_text.unwrap_or(false),
         rect.w,
-        CELL_PADDING,
+        // Lines wrap where Excel wraps them.
+        compute_text_measurement::cell_measure::WRAP_PADDING,
     );
     let line_widths: Vec<f32> = lines
         .iter()

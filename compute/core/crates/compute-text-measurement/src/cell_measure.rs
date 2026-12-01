@@ -26,12 +26,27 @@ pub const MIN_COL_WIDTH: f32 = 20.0;
 /// Minimum row height in pixels.
 pub const MIN_ROW_HEIGHT: f32 = 16.0;
 
-/// Measure the width needed for a cell's display text, accounting for
-/// font, padding, indent, and autofit padding.
+/// Space Excel's column autofit adds to the text's layout width, in pixels,
+/// plus [`AUTOFIT_PADDING_PER_EM_PX`] per pixel of em. Measured with desktop
+/// Excel 16.0: 7 px plus about 0.06 px per em pixel covers Calibri, Arial and
+/// bold text at 8 to 20 pt.
+pub const EXCEL_AUTOFIT_PADDING: f32 = 7.0;
+
+/// See [`EXCEL_AUTOFIT_PADDING`].
+pub const AUTOFIT_PADDING_PER_EM_PX: f32 = 0.06;
+
+/// Space Excel keeps free on each side of a wrapped line: lines wrap at the
+/// column width less 4 px. With [`crate::EXCEL_TEXT_SCALE`], this reproduces
+/// desktop Excel's line breaks.
+pub const WRAP_PADDING: f32 = 2.0;
+
+/// Column width in pixels Excel's autofit gives a cell's display text:
+/// the widest line's layout width ([`crate::excel_text_width`]) plus
+/// [`EXCEL_AUTOFIT_PADDING`], in whole pixels, plus the indent.
 ///
 /// `display_text` should be pre-formatted (via `compute_formats::format_value`).
 /// `font_family` is the CSS font family from CellFormat (e.g. "Calibri").
-/// `font_size` is in points (e.g. 11.0).
+/// `font_size_pt` is the font size in 96-dpi pixels.
 pub fn measure_cell_width(
     font_db: &FontDb,
     font_family: &str,
@@ -40,6 +55,31 @@ pub fn measure_cell_width(
     italic: bool,
     indent: u32,
     display_text: &str,
+) -> f32 {
+    measure_cell_width_with_digit_width(
+        font_db,
+        font_family,
+        font_size_pt,
+        bold,
+        italic,
+        indent,
+        display_text,
+        None,
+    )
+}
+
+/// [`measure_cell_width`] with the digit width for text in the workbook's
+/// Normal font at its size (see [`crate::excel_text_width`]).
+#[allow(clippy::too_many_arguments)]
+pub fn measure_cell_width_with_digit_width(
+    font_db: &FontDb,
+    font_family: &str,
+    font_size_pt: f32,
+    bold: bool,
+    italic: bool,
+    indent: u32,
+    display_text: &str,
+    digit_width: Option<f32>,
 ) -> f32 {
     if display_text.is_empty() {
         return 0.0;
@@ -58,17 +98,17 @@ pub fn measure_cell_width(
     };
 
     // For multiline text (contains newlines), measure each line and take max
-    let text_width = if display_text.contains('\n') {
-        display_text
-            .lines()
-            .map(|line| shaper::measure_text_width(&face, font_size_px, line))
-            .fold(0.0f32, f32::max)
-    } else {
-        shaper::measure_text_width(&face, font_size_px, display_text)
-    };
+    let text_width = display_text
+        .split('\n')
+        .map(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            shaper::excel_text_width(&face, font_size_px, line, digit_width)
+        })
+        .fold(0.0f32, f32::max);
 
+    let em = shaper::pixel_em(font_size_px);
     let indent_px = indent as f32 * INDENT_WIDTH;
-    text_width + CELL_PADDING * 2.0 + AUTOFIT_PADDING + indent_px
+    (text_width + EXCEL_AUTOFIT_PADDING + AUTOFIT_PADDING_PER_EM_PX * em).ceil() + indent_px
 }
 
 /// Measure the height needed for a cell, accounting for text wrapping.
@@ -108,8 +148,8 @@ pub fn measure_cell_height(
     // 15/30/45 pt).
     let line_height = shaper::excel_line_metrics(&face, font_size_px).height;
 
-    if wrap_text && available_width > CELL_PADDING * 2.0 {
-        let wrap_width = available_width - CELL_PADDING * 2.0;
+    if wrap_text && available_width > WRAP_PADDING * 2.0 {
+        let wrap_width = available_width - WRAP_PADDING * 2.0;
         let lines = wrap::wrap_text(&face, font_size_px, display_text, wrap_width);
         let num_lines = lines.max(1) as f32;
         num_lines * line_height

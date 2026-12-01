@@ -76,62 +76,119 @@ fn cell_height_empty_text_is_zero() {
     );
 }
 
+/// Autofit row heights desktop Excel produced (Windows, Excel 16.0 build
+/// 20625, 100% zoom) for cells holding 1, 2 and 3 lines, in points. Measured
+/// in a workbook whose Normal font is Calibri 6 pt, so the row's empty cells
+/// set no floor. Aptos Narrow gave Calibri's heights at 8, 11, 14 and 20 pt.
+const EXCEL_ROW_HEIGHTS_PT: [(&str, f32, [f32; 3]); 8] = [
+    ("Calibri", 8.0, [11.25, 22.5, 33.75]),
+    ("Calibri", 10.0, [12.75, 25.5, 38.25]),
+    ("Calibri", 11.0, [15.0, 30.0, 45.0]),
+    ("Calibri", 12.0, [15.75, 31.5, 47.25]),
+    ("Calibri", 14.0, [18.75, 37.5, 56.25]),
+    ("Calibri", 20.0, [26.25, 52.5, 78.75]),
+    ("Arial", 10.0, [12.75, 25.5, 38.25]),
+    ("Arial", 20.0, [25.5, 51.0, 76.5]),
+];
+
 #[test]
-fn cell_height_single_line_equals_line_height_plus_padding() {
+fn cell_height_matches_excel_row_heights() {
     let db = FontDb::with_defaults();
-    let (_, entry) = db.resolve_styled("Carlito", false, false).unwrap();
-    let face = entry.face().unwrap();
-
-    let font_size_pt = 11.0;
-    let font_size_px = font_size_pt;
-    let line_h = measure_line_height(&face, font_size_px);
-    let expected = line_h + cell_measure::CELL_PADDING * 2.0;
-
-    let actual = measure_cell_height(
-        &db,
-        "Carlito",
-        font_size_pt,
-        false,
-        false,
-        false,
-        "Hello",
-        500.0,
-    );
-    assert!(
-        (actual - expected).abs() < 0.01,
-        "Single-line height {actual} should be line_height+padding {expected}"
-    );
+    for (family, size_pt, heights) in EXCEL_ROW_HEIGHTS_PT {
+        let size_px = size_pt * 96.0 / 72.0;
+        // Liberation Sans (the Arial stand-in) lacks Arial's hinting data, so
+        // Arial 20 pt comes out one pixel (0.75 pt) short a line.
+        let per_line_slack = if (family, size_pt) == ("Arial", 20.0) {
+            0.75
+        } else {
+            0.0
+        };
+        for (lines, excel_pt) in heights.into_iter().enumerate() {
+            let text = ["line1", "line1\nline2", "line1\nline2\nline3"][lines];
+            for wrap in [false, true] {
+                let px = measure_cell_height(&db, family, size_px, false, false, wrap, text, 500.0);
+                let pt = px * 72.0 / 96.0;
+                assert!(
+                    (pt - excel_pt).abs() <= per_line_slack * (lines + 1) as f32 + 0.01,
+                    "{family} {size_pt} pt, {} lines, wrap {wrap}: Mog {pt} pt, Excel {excel_pt} pt",
+                    lines + 1
+                );
+            }
+        }
+    }
 }
 
 #[test]
-fn cell_height_explicit_newlines_multiply_line_height() {
+fn cell_height_is_whole_lines_without_padding() {
     let db = FontDb::with_defaults();
     let (_, entry) = db.resolve_styled("Carlito", false, false).unwrap();
     let face = entry.face().unwrap();
+    let size_px = 11.0 * 96.0 / 72.0;
+    let line = compute_text_measurement::excel_line_metrics(&face, size_px).height;
+    assert_eq!(line, 20.0, "Calibri 11 is 20 px a line in Excel");
+    for text in ["A", "A\nB", "A\nB\nC", "A\nB\nC\nD\nE"] {
+        let lines = text.split('\n').count() as f32;
+        let h = measure_cell_height(&db, "Carlito", size_px, false, false, false, text, 500.0);
+        assert_eq!(h, line * lines, "{text:?}");
+    }
+}
 
-    let font_size_px = 11.0;
-    let line_h = measure_line_height(&face, font_size_px);
-    let padding = cell_measure::CELL_PADDING * 2.0;
+#[test]
+fn excel_line_metrics_place_baseline_inside_line() {
+    let db = FontDb::with_defaults();
+    let (_, entry) = db.resolve_styled("Carlito", false, false).unwrap();
+    let face = entry.face().unwrap();
+    for size_pt in [8.0_f32, 11.0, 14.0, 20.0, 48.0] {
+        let m = compute_text_measurement::excel_line_metrics(&face, size_pt * 96.0 / 72.0);
+        assert!(
+            m.baseline > 0.0 && m.baseline < m.height,
+            "{size_pt}: {m:?}"
+        );
+        assert_eq!(m.height.fract(), 0.0, "whole pixels: {m:?}");
+    }
+}
 
-    let h1 = measure_cell_height(&db, "Carlito", 11.0, false, false, false, "A", 500.0);
-    let h2 = measure_cell_height(&db, "Carlito", 11.0, false, false, false, "A\nB", 500.0);
-    let h3 = measure_cell_height(&db, "Carlito", 11.0, false, false, false, "A\nB\nC", 500.0);
+/// Column autofit widths desktop Excel produced for East Asian text in
+/// Calibri cells, in points (Excel draws these with a fallback font).
+const EXCEL_CJK_WIDTHS_PT: [(f32, &str, f32); 7] = [
+    (11.0, "你好世界", 53.25),
+    (11.0, "日本語のテキストです", 127.5),
+    (11.0, "한국어 텍스트", 75.75),
+    (11.0, "abc你好def", 60.75),
+    (11.0, "ＡＢＣ１２３", 78.0),
+    (14.0, "你好世界", 66.75),
+    (14.0, "日本語のテキストです", 160.5),
+];
 
-    assert!(
-        (h1 - (1.0 * line_h + padding)).abs() < 0.01,
-        "1 line: {h1} vs {}",
-        1.0 * line_h + padding
-    );
-    assert!(
-        (h2 - (2.0 * line_h + padding)).abs() < 0.01,
-        "2 lines: {h2} vs {}",
-        2.0 * line_h + padding
-    );
-    assert!(
-        (h3 - (3.0 * line_h + padding)).abs() < 0.01,
-        "3 lines: {h3} vs {}",
-        3.0 * line_h + padding
-    );
+#[test]
+fn cjk_width_matches_excel_not_notdef() {
+    let db = FontDb::with_defaults();
+    for (size_pt, text, excel_pt) in EXCEL_CJK_WIDTHS_PT {
+        let px = measure_cell_width(&db, "Calibri", size_pt * 96.0 / 72.0, false, false, 0, text);
+        let pt = px * 72.0 / 96.0;
+        // Never narrower than Excel beyond rounding (that clips text), and
+        // within 8% wider.
+        assert!(
+            pt >= excel_pt - 1.5 && pt <= excel_pt * 1.08,
+            "{text:?} at {size_pt} pt: Mog {pt} pt, Excel {excel_pt} pt"
+        );
+    }
+}
+
+#[test]
+fn cjk_characters_are_wider_than_latin_letters() {
+    let db = FontDb::with_defaults();
+    let (_, entry) = db.resolve("Carlito").unwrap();
+    let face = entry.face().unwrap();
+    let ideograph = measure_text_width(&face, 16.0, "你");
+    let hangul = measure_text_width(&face, 16.0, "한");
+    let m = measure_text_width(&face, 16.0, "M");
+    assert!((ideograph - 17.6).abs() < 0.1, "ideograph {ideograph}");
+    assert!((hangul - 16.0).abs() < 0.1, "hangul {hangul}");
+    assert!(ideograph > m, "ideograph {ideograph} vs M {m}");
+    // Characters the font has, and other missing characters, keep their advance.
+    let tibetan_missing = measure_text_width(&face, 16.0, "\u{0F00}");
+    assert!(tibetan_missing < 10.0, "{tibetan_missing}");
 }
 
 #[test]

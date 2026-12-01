@@ -74,8 +74,7 @@ pub fn fitted_row_heights(
         let size = crate::text::font_px(format.font_size.map(|size| size.points()));
         let bold = format.bold.unwrap_or(false);
         let italic = format.italic.unwrap_or(false);
-        // Text that fits on one line leaves the row alone, as in Excel; the
-        // measured one-line height includes padding and can exceed the default.
+        // Text that fits on one line leaves the row alone, as in Excel.
         let Some((_, entry)) = font_db.resolve_styled(family, bold, italic) else {
             continue;
         };
@@ -247,6 +246,25 @@ mod tests {
         let h = heights_of(&narrow);
         assert!(h[0] > 60.0, "row sized from its off-capture cell: {h:?}");
         assert_eq!(&h[1..], &[20.0, 20.0]);
+    }
+
+    #[test]
+    fn wrapped_rows_are_whole_excel_lines() {
+        // Excel gives Calibri 11 20 px (15 pt) a line, so an autofit row of N
+        // lines is N * 20 px. Font line metrics alone give 17.9 px a line.
+        let db = FontDb::with_defaults();
+        let mut d = data(vec![cell(0, 0, LONG, 1)]);
+        fit_wrapped_rows(&mut d, &db, &[true, true, true]);
+        let (_, entry) = db.resolve("Carlito").unwrap();
+        let face = entry.face().unwrap();
+        let lines = compute_text_measurement::wrap_text(
+            &face,
+            crate::text::font_px(None),
+            LONG,
+            48.0 - 2.0 * compute_text_measurement::cell_measure::CELL_PADDING,
+        );
+        assert!(lines >= 3, "{lines}");
+        assert_eq!(heights_of(&d)[0], 20.0 * lines as f64);
     }
 
     #[test]

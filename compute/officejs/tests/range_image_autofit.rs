@@ -238,7 +238,7 @@ fn autofit_skips_empty_spacer_columns_and_works_on_whole_rows() {
               sheet.getRange("C1").values = [["{LONG_TEXT}"]];
               // Formatting alone does not make a column worth measuring.
               sheet.getRange("A1:E1").format.fill.color = "#DDEEFF";
-              sheet.getRange("A2").values = [["{LONG_TEXT}"]];
+              sheet.getRange("A2").values = [["{LONG_TEXT}\n{LONG_TEXT}"]];
               sheet.getRange("A2").format.wrapText = true;
               sheet.getRange("A1:E1").format.autofitColumns();
               sheet.getRange("2:2").format.autofitRows();
@@ -269,8 +269,10 @@ fn autofit_skips_empty_spacer_columns_and_works_on_whole_rows() {
     assert!(widths[2] > default * 2.0, "C fits its text: {widths:?}");
     assert_eq!(widths[1], default, "empty spacer B keeps its width");
     assert_eq!(widths[3], default, "formatted-only E keeps its width");
-    assert!(
-        value["row2"].as_f64().unwrap() > 15.0,
+    // Column A now fits each line, so row 2 holds its two lines: 2 x 15 pt.
+    assert_eq!(
+        value["row2"].as_f64().unwrap(),
+        30.0,
         "whole-row autofitRows"
     );
 }
@@ -353,7 +355,10 @@ fn whole_range_format_allows_layout_and_autofit_only() {
     assert_eq!(value["wholeB"], 120.0);
     assert_eq!(value["cellC"], 120.0, "B:C width reaches every row of C");
     assert_eq!(value["wholeRow2"], 30.0);
-    assert_eq!(value["cellA3"], 30.0, "2:3 height reaches every column of row 3");
+    assert_eq!(
+        value["cellA3"], 30.0,
+        "2:3 height reaches every column of row 3"
+    );
     assert_ne!(value["cellD"], 120.0, "D keeps its width");
 }
 
@@ -406,4 +411,208 @@ fn get_image_sizes_rows_from_wrapped_text_outside_the_capture() {
         tall > short + 30,
         "row 1 grows for wrapped text in D1 even though only A is captured: {tall} vs {short}"
     );
+}
+
+/// Autofit row heights desktop Excel 16.0 (Windows, build 20625) gave cells
+/// holding 1, 2 and 3 lines in a Calibri 11 workbook, in points. The 8 pt
+/// one-line row is 15 pt because the row's empty cells use the 11 pt Normal
+/// font.
+const EXCEL_ROW_HEIGHTS_PT: [(u32, [f64; 3]); 4] = [
+    (8, [15.0, 23.25, 34.5]),
+    (11, [15.0, 30.0, 45.0]),
+    (14, [18.75, 37.5, 56.25]),
+    (20, [26.25, 52.5, 78.75]),
+];
+
+#[test]
+fn autofit_rows_match_excel_row_heights() {
+    let workbook = blank_workbook();
+    let mut cells = Vec::new();
+    for (size, heights) in EXCEL_ROW_HEIGHTS_PT {
+        for (lines, _) in heights.iter().enumerate() {
+            let text = (1..=lines + 1)
+                .map(|n| format!("line{n}"))
+                .collect::<Vec<_>>()
+                .join("\\n");
+            cells.push(format!(r#"[{size}, "{text}"]"#));
+        }
+    }
+    let value = run(
+        &workbook,
+        &format!(
+            r#"
+            return await Excel.run(async context => {{
+              const sheet = context.workbook.worksheets.getItem("Sheet1");
+              const cells = [{}];
+              const ranges = cells.map(([size, text], i) => {{
+                const r = sheet.getRange("A" + (i + 1));
+                r.values = [[text]];
+                r.format.font.name = "Calibri";
+                r.format.font.size = size;
+                r.format.wrapText = true;
+                return r;
+              }});
+              sheet.getRange("1:" + cells.length).format.autofitRows();
+              ranges.forEach(r => r.format.load("rowHeight"));
+              await context.sync();
+              return ranges.map(r => r.format.rowHeight);
+            }});
+            "#,
+            cells.join(", ")
+        ),
+    );
+    let got: Vec<f64> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h.as_f64().unwrap())
+        .collect();
+    let mut i = 0;
+    for (size, heights) in EXCEL_ROW_HEIGHTS_PT {
+        for (lines, excel) in heights.into_iter().enumerate() {
+            // Within one pixel: Excel's 8 pt multi-line rows are a pixel taller.
+            assert!(
+                (got[i] - excel).abs() <= 0.75,
+                "{size} pt, {} lines: Mog {} pt, Excel {excel} pt",
+                lines + 1,
+                got[i]
+            );
+            i += 1;
+        }
+    }
+}
+
+/// Column autofit widths desktop Excel gave East Asian text in Calibri 11
+/// cells, in points.
+const EXCEL_CJK_WIDTHS_PT: [(&str, f64); 4] = [
+    ("你好世界", 53.25),
+    ("日本語のテキストです", 127.5),
+    ("한국어 텍스트", 75.75),
+    ("ＡＢＣ１２３", 78.0),
+];
+
+#[test]
+fn autofit_columns_give_east_asian_text_excel_width() {
+    let workbook = blank_workbook();
+    let texts: Vec<String> = EXCEL_CJK_WIDTHS_PT
+        .iter()
+        .map(|(t, _)| format!("\"{t}\""))
+        .collect();
+    let value = run(
+        &workbook,
+        &format!(
+            r#"
+            return await Excel.run(async context => {{
+              const sheet = context.workbook.worksheets.getItem("Sheet1");
+              const texts = [{}];
+              const cols = ["A", "B", "C", "D"];
+              texts.forEach((t, i) => {{ sheet.getRange(cols[i] + "1").values = [[t]]; }});
+              sheet.getRange("A1:D1").format.autofitColumns();
+              const ranges = cols.map(c => {{
+                const r = sheet.getRange(c + "1");
+                r.format.load("columnWidth");
+                return r;
+              }});
+              await context.sync();
+              return ranges.map(r => r.format.columnWidth);
+            }});
+            "#,
+            texts.join(", ")
+        ),
+    );
+    for (i, (text, excel)) in EXCEL_CJK_WIDTHS_PT.iter().enumerate() {
+        let got = value[i].as_f64().unwrap();
+        // Never narrower than Excel beyond rounding (that clips the text), and
+        // at most 8% wider.
+        assert!(
+            got >= excel - 1.5 && got <= excel * 1.08,
+            "{text}: Mog {got} pt, Excel {excel} pt"
+        );
+    }
+}
+
+/// A one-sheet workbook whose Normal style font is `name` at `size` pt, with
+/// text in A1 and B1 that carry no style of their own.
+fn workbook_with_normal_font(name: &str, size: u32) -> Workbook {
+    use xlsx_parser::write::ZipWriter;
+    let mut zip = ZipWriter::new();
+    zip.add_file(
+        "[Content_Types].xml",
+        br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#.to_vec(),
+    );
+    zip.add_file(
+        "_rels/.rels",
+        br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.to_vec(),
+    );
+    zip.add_file(
+        "xl/workbook.xml",
+        br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#.to_vec(),
+    );
+    zip.add_file(
+        "xl/_rels/workbook.xml.rels",
+        br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_vec(),
+    );
+    zip.add_file(
+        "xl/worksheets/sheet1.xml",
+        br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Quarterly revenue by region</t></is></c><c r="B1" t="inlineStr"><is><t>x</t></is></c></row></sheetData></worksheet>"#.to_vec(),
+    );
+    zip.add_file(
+        "xl/styles.xml",
+        format!(
+            r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="{size}"/><name val="{name}"/><family val="2"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
+        )
+        .into_bytes(),
+    );
+    let bytes = zip.finish().expect("xlsx fixture");
+    Workbook::from_xlsx_bytes(&bytes).expect("load fixture").0
+}
+
+const MEASURE_A1_B1: &str = r#"
+    return await Excel.run(async context => {
+      const sheet = context.workbook.worksheets.getItem("Sheet1");
+      sheet.getRange("A1").format.autofitColumns();
+      sheet.getRange("1:1").format.autofitRows();
+      const a = sheet.getRange("A1");
+      a.format.load("columnWidth,rowHeight");
+      await context.sync();
+      return { width: a.format.columnWidth, height: a.format.rowHeight };
+    });
+"#;
+
+#[test]
+fn autofit_measures_with_the_workbook_normal_font() {
+    // Liberation Sans stands in for Arial, with different metrics from the
+    // Calibri stand-in, so the Normal font visibly changes the result.
+    let arial_20 = run(&workbook_with_normal_font("Arial", 20), MEASURE_A1_B1);
+    let calibri_11 = run(&workbook_with_normal_font("Calibri", 11), MEASURE_A1_B1);
+
+    // The same text explicitly formatted Arial 20 in a Calibri 11 workbook.
+    let explicit = run(
+        &workbook_with_normal_font("Calibri", 11),
+        r#"
+        return await Excel.run(async context => {
+          const sheet = context.workbook.worksheets.getItem("Sheet1");
+          sheet.getRange("A1:B1").format.font.name = "Arial";
+          sheet.getRange("A1:B1").format.font.size = 20;
+          sheet.getRange("A1").format.autofitColumns();
+          sheet.getRange("1:1").format.autofitRows();
+          const a = sheet.getRange("A1");
+          a.format.load("columnWidth,rowHeight");
+          await context.sync();
+          return { width: a.format.columnWidth, height: a.format.rowHeight };
+        });
+        "#,
+    );
+    assert_eq!(
+        arial_20, explicit,
+        "Normal font Arial 20 measures as Arial 20"
+    );
+    assert_eq!(calibri_11["height"], 15.0, "Calibri 11 row: {calibri_11}");
+    let arial_w = arial_20["width"].as_f64().unwrap();
+    let calibri_w = calibri_11["width"].as_f64().unwrap();
+    assert!(
+        arial_w > calibri_w * 1.5,
+        "20 pt text needs a wider column: {arial_w} vs {calibri_w}"
+    );
+    assert!(arial_20["height"].as_f64().unwrap() > 22.0, "{arial_20}");
 }

@@ -156,7 +156,16 @@ pub fn render_text(
             let ty = (run.y - pos.y_offset as f32 * scale) * dpr;
             canvas.fill_path_raw(&path, tx, ty, run.color);
         }
-        cursor_x += pos.x_advance as f32 * scale;
+        // A missing East Asian glyph takes the width Excel's fallback font
+        // gives it, so lines lay out as measured.
+        let advance = compute_text_measurement::glyph_advance(
+            run.text,
+            info.cluster,
+            info.glyph_id,
+            pos.x_advance,
+            upem,
+        );
+        cursor_x += advance as f32 * scale;
     }
 }
 
@@ -169,11 +178,7 @@ pub fn measure_text_advance(face: &Face<'_>, font_size: f32, text: &str) -> f32 
     if upem == 0.0 {
         return 0.0;
     }
-    let mut buffer = UnicodeBuffer::new();
-    buffer.push_str(text);
-    let output = rustybuzz::shape(face, &[], buffer);
-    let total: i32 = output.glyph_positions().iter().map(|p| p.x_advance).sum();
-    total as f32 * font_size / upem
+    compute_text_measurement::measure_text_width(face, font_size, text)
 }
 
 /// Get the ascender in CSS pixels for a font face at the given size.
@@ -392,12 +397,12 @@ mod tests {
         let text = "2027 funding is better than the advance notice implied";
         for width in [30.0_f32, 64.0, 90.0, 200.0] {
             let lines = cell_lines(&face, 11.0, text, true, width, 4.0);
-            let line_h = compute_text_measurement::measure_line_height(&face, 11.0);
+            let line_h = compute_text_measurement::excel_line_metrics(&face, 11.0).height;
             let fitted = compute_text_measurement::measure_cell_height(
                 &db, "Carlito", 11.0, false, false, true, text, width,
             );
             assert_eq!(
-                ((fitted - 8.0) / line_h).round() as usize,
+                (fitted / line_h).round() as usize,
                 lines.len(),
                 "width {width}"
             );

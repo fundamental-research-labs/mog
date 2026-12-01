@@ -47,6 +47,10 @@ impl FontDb {
         let mut fallbacks = HashMap::new();
         // Metric-compatible fallback chains (same as TS font-utils.ts)
         fallbacks.insert("calibri".to_string(), vec!["carlito".to_string()]);
+        // Aptos Narrow (Excel's default since 2023) can't be bundled. Desktop Excel
+        // gives Aptos Narrow the same row heights as Calibri and Latin column
+        // widths within about 5%, so Carlito stands in for it.
+        fallbacks.insert("aptos narrow".to_string(), vec!["carlito".to_string()]);
         fallbacks.insert("cambria".to_string(), vec!["caladea".to_string()]);
         fallbacks.insert("arial".to_string(), vec!["liberation sans".to_string()]);
         fallbacks.insert("helvetica".to_string(), vec!["liberation sans".to_string()]);

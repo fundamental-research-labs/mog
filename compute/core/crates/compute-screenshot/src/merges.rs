@@ -176,8 +176,10 @@ fn render_merge_text(canvas: &mut SheetCanvas, merge_text: MergeText<'_>) {
         .iter()
         .map(|line| text::measure_text_advance(&buzz_face, font_size, line))
         .collect();
-    let ascender = text::ascender_px(&buzz_face, font_size);
-    let line_h = text::line_height_px(&buzz_face, font_size);
+    // Lines are spaced and placed as Excel lays out rows, so a row autofit
+    // sized for N lines holds exactly N lines.
+    let line_metrics = compute_text_measurement::excel_line_metrics(&buzz_face, font_size);
+    let line_h = line_metrics.height;
     let text_h = line_h * lines.len() as f32;
 
     use domain_types::CellVerticalAlign;
@@ -185,9 +187,9 @@ fn render_merge_text(canvas: &mut SheetCanvas, merge_text: MergeText<'_>) {
     let h_align = format.horizontal_align.unwrap_or(HorizontalAlign::Center);
     let v_align = format.vertical_align.unwrap_or(CellVerticalAlign::Middle);
     let first_baseline_y = match v_align {
-        CellVerticalAlign::Top => rect.y + ascender + 2.0,
-        CellVerticalAlign::Bottom => rect.y + rect.h - (text_h - ascender) - 2.0,
-        _ => rect.y + (rect.h - text_h) / 2.0 + ascender,
+        CellVerticalAlign::Top => rect.y + line_metrics.baseline,
+        CellVerticalAlign::Bottom => rect.y + rect.h - text_h + line_metrics.baseline,
+        _ => rect.y + (rect.h - text_h) / 2.0 + line_metrics.baseline,
     };
 
     canvas.set_clip(rect.x, rect.y, rect.w, rect.h);

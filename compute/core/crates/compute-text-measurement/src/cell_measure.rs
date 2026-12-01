@@ -103,17 +103,20 @@ pub fn measure_cell_height(
         None => return font_size_px * DEFAULT_LINE_HEIGHT_FACTOR,
     };
 
-    let line_height = shaper::measure_line_height(&face, font_size_px);
+    // Excel sizes a row as whole lines of the font's row line height, with no
+    // separate cell padding (Calibri 11: 20 px a line, so 1/2/3 lines are
+    // 15/30/45 pt).
+    let line_height = shaper::excel_line_metrics(&face, font_size_px).height;
 
     if wrap_text && available_width > CELL_PADDING * 2.0 {
         let wrap_width = available_width - CELL_PADDING * 2.0;
         let lines = wrap::wrap_text(&face, font_size_px, display_text, wrap_width);
         let num_lines = lines.max(1) as f32;
-        num_lines * line_height + CELL_PADDING * 2.0
+        num_lines * line_height
     } else {
         // Count explicit newlines
         let num_lines = display_text.matches('\n').count() as f32 + 1.0;
-        num_lines * line_height + CELL_PADDING * 2.0
+        num_lines * line_height
     }
 }
 

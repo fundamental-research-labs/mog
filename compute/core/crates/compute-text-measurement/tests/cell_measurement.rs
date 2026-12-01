@@ -1,6 +1,7 @@
 use compute_text_measurement::{
-    FontDb, cell_measure, measure_cell_height, measure_cell_width, measure_line_height,
-    measure_rotated_cell, measure_text_width,
+    FontDb, cell_measure, excel_text_width, measure_cell_height, measure_cell_width,
+    measure_cell_width_with_digit_width, measure_line_height, measure_rotated_cell,
+    measure_text_width,
 };
 
 #[test]
@@ -13,21 +14,19 @@ fn cell_width_empty_text_is_zero() {
 }
 
 #[test]
-fn cell_width_equals_raw_width_plus_padding() {
+fn cell_width_is_excel_layout_width_plus_padding() {
     let db = FontDb::with_defaults();
     let (_, entry) = db.resolve_styled("Carlito", false, false).unwrap();
     let face = entry.face().unwrap();
-
-    let font_size_pt = 11.0;
-    let font_size_px = font_size_pt;
-    let raw_width = measure_text_width(&face, font_size_px, "Hello");
-    let expected = raw_width + cell_measure::CELL_PADDING * 2.0 + cell_measure::AUTOFIT_PADDING;
-
-    let actual = measure_cell_width(&db, "Carlito", font_size_pt, false, false, 0, "Hello");
-    assert!(
-        (actual - expected).abs() < 0.01,
-        "Cell width {actual} should equal raw+padding {expected}"
-    );
+    let size = 11.0 * 96.0 / 72.0;
+    let text = excel_text_width(&face, size, "Hello", None);
+    let expected = (text
+        + cell_measure::EXCEL_AUTOFIT_PADDING
+        + 15.0 * cell_measure::AUTOFIT_PADDING_PER_EM_PX)
+        .ceil();
+    let actual = measure_cell_width(&db, "Carlito", size, false, false, 0, "Hello");
+    assert_eq!(actual, expected);
+    assert_eq!(actual.fract(), 0.0, "whole pixels");
 }
 
 #[test]
@@ -148,31 +147,330 @@ fn excel_line_metrics_place_baseline_inside_line() {
     }
 }
 
-/// Column autofit widths desktop Excel produced for East Asian text in
-/// Calibri cells, in points (Excel draws these with a fallback font).
-const EXCEL_CJK_WIDTHS_PT: [(f32, &str, f32); 7] = [
-    (11.0, "你好世界", 53.25),
-    (11.0, "日本語のテキストです", 127.5),
-    (11.0, "한국어 텍스트", 75.75),
-    (11.0, "abc你好def", 60.75),
-    (11.0, "ＡＢＣ１２３", 78.0),
-    (14.0, "你好世界", 66.75),
-    (14.0, "日本語のテキストです", 160.5),
+/// Column autofit widths desktop Excel 16.0 (Windows, build 20625, 100%)
+/// produced in a workbook whose Normal font is Calibri 11 pt, in pixels:
+/// (font, size pt, bold, text, Excel width).
+const EXCEL_COLUMN_WIDTHS_PX: [(&str, f32, bool, &str, f32); 96] = [
+    ("Calibri", 8.0, false, "Hello", 32.0),
+    ("Calibri", 8.0, false, "Quarterly revenue by", 107.0),
+    (
+        "Calibri",
+        8.0,
+        false,
+        "Quarterly consolidated revenue summary",
+        208.0,
+    ),
+    (
+        "Calibri",
+        8.0,
+        false,
+        "Operating expenses excluding one-off gain",
+        210.0,
+    ),
+    (
+        "Calibri",
+        8.0,
+        false,
+        "Elevated procedure and acute-care use remains above plan for the third quarter ok",
+        406.0,
+    ),
+    ("Calibri", 8.0, false, "1234567890", 67.0),
+    ("Calibri", 8.0, false, "1,234,567.89", 70.0),
+    ("Calibri", 8.0, false, "QUARTERLY REVENUE SUMMARY", 154.0),
+    ("Calibri", 8.0, false, "iiiiiiiiiiiiiiiiiiii", 67.0),
+    ("Calibri", 8.0, false, "WWWWWWWWWWWWWWWWWWWW", 212.0),
+    ("Calibri", 8.0, false, "你好世界", 55.0),
+    ("Calibri", 8.0, false, "日本語のテキストです", 129.0),
+    ("Calibri", 10.0, false, "Hello", 36.0),
+    ("Calibri", 10.0, false, "Quarterly revenue by", 124.0),
+    (
+        "Calibri",
+        10.0,
+        false,
+        "Quarterly consolidated revenue summary",
+        241.0,
+    ),
+    (
+        "Calibri",
+        10.0,
+        false,
+        "Operating expenses excluding one-off gain",
+        246.0,
+    ),
+    (
+        "Calibri",
+        10.0,
+        false,
+        "Elevated procedure and acute-care use remains above plan for the third quarter ok",
+        474.0,
+    ),
+    ("Calibri", 10.0, false, "1234567890", 77.0),
+    ("Calibri", 10.0, false, "1,234,567.89", 79.0),
+    ("Calibri", 10.0, false, "QUARTERLY REVENUE SUMMARY", 182.0),
+    ("Calibri", 10.0, false, "iiiiiiiiiiiiiiiiiiii", 87.0),
+    ("Calibri", 10.0, false, "WWWWWWWWWWWWWWWWWWWW", 253.0),
+    ("Calibri", 10.0, false, "你好世界", 63.0),
+    ("Calibri", 10.0, false, "日本語のテキストです", 150.0),
+    ("Calibri", 11.0, false, "Hello", 40.0),
+    ("Calibri", 11.0, false, "Quarterly revenue by", 141.0),
+    (
+        "Calibri",
+        11.0,
+        false,
+        "Quarterly consolidated revenue summary",
+        271.0,
+    ),
+    (
+        "Calibri",
+        11.0,
+        false,
+        "Operating expenses excluding one-off gain",
+        280.0,
+    ),
+    (
+        "Calibri",
+        11.0,
+        false,
+        "Elevated procedure and acute-care use remains above plan for the third quarter ok",
+        532.0,
+    ),
+    ("Calibri", 11.0, false, "1234567890", 77.0),
+    ("Calibri", 11.0, false, "1,234,567.89", 82.0),
+    ("Calibri", 11.0, false, "QUARTERLY REVENUE SUMMARY", 210.0),
+    ("Calibri", 11.0, false, "iiiiiiiiiiiiiiiiiiii", 87.0),
+    ("Calibri", 11.0, false, "WWWWWWWWWWWWWWWWWWWW", 274.0),
+    ("Calibri", 11.0, false, "你好世界", 71.0),
+    ("Calibri", 11.0, false, "日本語のテキストです", 170.0),
+    ("Calibri", 14.0, false, "Hello", 48.0),
+    ("Calibri", 14.0, false, "Quarterly revenue by", 176.0),
+    (
+        "Calibri",
+        14.0,
+        false,
+        "Quarterly consolidated revenue summary",
+        338.0,
+    ),
+    (
+        "Calibri",
+        14.0,
+        false,
+        "Operating expenses excluding one-off gain",
+        343.0,
+    ),
+    (
+        "Calibri",
+        14.0,
+        false,
+        "Elevated procedure and acute-care use remains above plan for the third quarter ok",
+        663.0,
+    ),
+    ("Calibri", 14.0, false, "1234567890", 110.0),
+    ("Calibri", 14.0, false, "1,234,567.89", 115.0),
+    ("Calibri", 14.0, false, "QUARTERLY REVENUE SUMMARY", 270.0),
+    ("Calibri", 14.0, false, "iiiiiiiiiiiiiiiiiiii", 89.0),
+    ("Calibri", 14.0, false, "WWWWWWWWWWWWWWWWWWWW", 359.0),
+    ("Calibri", 14.0, false, "你好世界", 89.0),
+    ("Calibri", 14.0, false, "日本語のテキストです", 214.0),
+    ("Calibri", 20.0, false, "Hello", 67.0),
+    ("Calibri", 20.0, false, "Quarterly revenue by", 246.0),
+    (
+        "Calibri",
+        20.0,
+        false,
+        "Quarterly consolidated revenue summary",
+        476.0,
+    ),
+    (
+        "Calibri",
+        20.0,
+        false,
+        "Operating expenses excluding one-off gain",
+        487.0,
+    ),
+    (
+        "Calibri",
+        20.0,
+        false,
+        "Elevated procedure and acute-care use remains above plan for the third quarter ok",
+        937.0,
+    ),
+    ("Calibri", 20.0, false, "1234567890", 154.0),
+    ("Calibri", 20.0, false, "1,234,567.89", 161.0),
+    ("Calibri", 20.0, false, "QUARTERLY REVENUE SUMMARY", 387.0),
+    ("Calibri", 20.0, false, "iiiiiiiiiiiiiiiiiiii", 133.0),
+    ("Calibri", 20.0, false, "WWWWWWWWWWWWWWWWWWWW", 506.0),
+    ("Calibri", 20.0, false, "你好世界", 125.0),
+    ("Calibri", 20.0, false, "日本語のテキストです", 299.0),
+    ("Calibri", 11.0, true, "Hello", 40.0),
+    ("Calibri", 11.0, true, "Quarterly revenue by", 141.0),
+    (
+        "Calibri",
+        11.0,
+        true,
+        "Quarterly consolidated revenue summary",
+        271.0,
+    ),
+    (
+        "Calibri",
+        11.0,
+        true,
+        "Operating expenses excluding one-off gain",
+        280.0,
+    ),
+    (
+        "Calibri",
+        11.0,
+        true,
+        "Elevated procedure and acute-care use remains above plan for the third quarter ok",
+        532.0,
+    ),
+    ("Calibri", 11.0, true, "1234567890", 77.0),
+    ("Calibri", 11.0, true, "1,234,567.89", 82.0),
+    ("Calibri", 11.0, true, "QUARTERLY REVENUE SUMMARY", 217.0),
+    ("Calibri", 11.0, true, "iiiiiiiiiiiiiiiiiiii", 87.0),
+    ("Calibri", 11.0, true, "WWWWWWWWWWWWWWWWWWWW", 295.0),
+    ("Calibri", 11.0, true, "你好世界", 75.0),
+    ("Calibri", 11.0, true, "日本語のテキストです", 181.0),
+    ("Aptos Narrow", 11.0, false, "Hello", 39.0),
+    ("Aptos Narrow", 11.0, false, "Quarterly revenue by", 134.0),
+    (
+        "Aptos Narrow",
+        11.0,
+        false,
+        "Quarterly consolidated revenue summary",
+        267.0,
+    ),
+    (
+        "Aptos Narrow",
+        11.0,
+        false,
+        "Operating expenses excluding one-off gain",
+        274.0,
+    ),
+    (
+        "Aptos Narrow",
+        11.0,
+        false,
+        "Elevated procedure and acute-care use remains above plan for the third quarter ok",
+        525.0,
+    ),
+    ("Aptos Narrow", 11.0, false, "1234567890", 77.0),
+    ("Aptos Narrow", 11.0, false, "1,234,567.89", 82.0),
+    (
+        "Aptos Narrow",
+        11.0,
+        false,
+        "QUARTERLY REVENUE SUMMARY",
+        204.0,
+    ),
+    ("Aptos Narrow", 11.0, false, "iiiiiiiiiiiiiiiiiiii", 87.0),
+    ("Aptos Narrow", 11.0, false, "WWWWWWWWWWWWWWWWWWWW", 253.0),
+    ("Aptos Narrow", 11.0, false, "你好世界", 71.0),
+    ("Aptos Narrow", 11.0, false, "日本語のテキストです", 170.0),
+    ("Arial", 10.0, false, "Hello", 36.0),
+    ("Arial", 10.0, false, "Quarterly revenue by", 128.0),
+    (
+        "Arial",
+        10.0,
+        false,
+        "Quarterly consolidated revenue summary",
+        249.0,
+    ),
+    (
+        "Arial",
+        10.0,
+        false,
+        "Operating expenses excluding one-off gain",
+        258.0,
+    ),
+    (
+        "Arial",
+        10.0,
+        false,
+        "Elevated procedure and acute-care use remains above plan for the third quarter ok",
+        492.0,
+    ),
+    ("Arial", 10.0, false, "1234567890", 77.0),
+    ("Arial", 10.0, false, "1,234,567.89", 82.0),
+    ("Arial", 10.0, false, "QUARTERLY REVENUE SUMMARY", 228.0),
+    ("Arial", 10.0, false, "iiiiiiiiiiiiiiiiiiii", 67.0),
+    ("Arial", 10.0, false, "WWWWWWWWWWWWWWWWWWWW", 274.0),
+    ("Arial", 10.0, false, "你好世界", 63.0),
+    ("Arial", 10.0, false, "日本語のテキストです", 150.0),
 ];
 
-#[test]
-fn cjk_width_matches_excel_not_notdef() {
-    let db = FontDb::with_defaults();
-    for (size_pt, text, excel_pt) in EXCEL_CJK_WIDTHS_PT {
-        let px = measure_cell_width(&db, "Calibri", size_pt * 96.0 / 72.0, false, false, 0, text);
-        let pt = px * 72.0 / 96.0;
-        // Never narrower than Excel beyond rounding (that clips text), and
-        // within 8% wider.
-        assert!(
-            pt >= excel_pt - 1.5 && pt <= excel_pt * 1.08,
-            "{text:?} at {size_pt} pt: Mog {pt} pt, Excel {excel_pt} pt"
-        );
+/// Rows allowed to come out more than one digit wider than Excel, with the
+/// reason. No row may come out narrower than Excel: that clips the text.
+fn wider_exception(font: &str, size: f32, text: &str) -> Option<&'static str> {
+    let repeated = |c: char| text.chars().all(|t| t == c);
+    match (font, size) {
+        ("Aptos Narrow", _) => Some(
+            "Aptos Narrow can't be bundled; Carlito stands in and is wider, so columns come out wider than Excel's",
+        ),
+        ("Calibri", 11.0) if repeated('W') => Some(
+            "glyphs of 12 px or more round up to cover Arial's hinting; Calibri hints its W (13.33 px) down to 13 px",
+        ),
+        _ if text.chars().count() > 40 => Some(
+            "per-glyph rounding, which keeps text from measuring narrower, adds up over 40+ characters",
+        ),
+        _ => None,
     }
+}
+
+/// Measure as Mog's autofit does in a Calibri 11 pt workbook: text in the
+/// Normal font's face at its size draws digits at the 7 px column unit.
+fn autofit_width(db: &FontDb, font: &str, size_pt: f32, bold: bool, text: &str) -> f32 {
+    let size = size_pt * 96.0 / 72.0;
+    let normal_face = |family: &str| db.resolve_styled(family, bold, false).map(|r| r.0);
+    let digit_width =
+        (size_pt == 11.0 && normal_face(font) == normal_face("Calibri")).then_some(7.0);
+    measure_cell_width_with_digit_width(db, font, size, bold, false, 0, text, digit_width)
+}
+
+#[test]
+fn column_widths_match_excel() {
+    let db = FontDb::with_defaults();
+    let mut report = Vec::new();
+    let mut failures = Vec::new();
+    for (font, size, bold, text, excel) in EXCEL_COLUMN_WIDTHS_PX {
+        let mog = autofit_width(&db, font, size, bold, text);
+        let (_, entry) = db.resolve_styled(font, bold, false).unwrap();
+        let face = entry.face().unwrap();
+        // One digit of this font at Excel's layout width.
+        let one_char = excel_text_width(&face, size * 96.0 / 72.0, "0", None).ceil();
+        let line = format!(
+            "{font} {size} bold={bold} {text:?}: Excel {excel} px, Mog {mog} px ({:+})",
+            mog - excel
+        );
+        report.push(line.clone());
+        if mog < excel {
+            failures.push(format!("narrower than Excel: {line}"));
+        } else if mog > excel + one_char {
+            // Still bounded: three digits, six for the Aptos stand-in.
+            let bound = if font == "Aptos Narrow" { 6.0 } else { 3.0 };
+            match wider_exception(font, size, text) {
+                Some(_) if mog <= excel + bound * one_char => {}
+                _ => failures.push(format!("more than one digit ({one_char} px) wider: {line}")),
+            }
+        }
+    }
+    println!("{}", report.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn long_text_is_not_narrower_than_excel() {
+    // Calibri 11 "Quarterly consolidated revenue summary": Excel autofits it
+    // to 271 px (203.25 pt); fractional design widths gave 257 px (192.75 pt).
+    let db = FontDb::with_defaults();
+    let mog = autofit_width(
+        &db,
+        "Calibri",
+        11.0,
+        false,
+        "Quarterly consolidated revenue summary",
+    );
+    assert!((271.0..=280.0).contains(&mog), "{mog}");
 }
 
 #[test]
@@ -180,15 +478,14 @@ fn cjk_characters_are_wider_than_latin_letters() {
     let db = FontDb::with_defaults();
     let (_, entry) = db.resolve("Carlito").unwrap();
     let face = entry.face().unwrap();
-    let ideograph = measure_text_width(&face, 16.0, "你");
-    let hangul = measure_text_width(&face, 16.0, "한");
-    let m = measure_text_width(&face, 16.0, "M");
-    assert!((ideograph - 17.6).abs() < 0.1, "ideograph {ideograph}");
-    assert!((hangul - 16.0).abs() < 0.1, "hangul {hangul}");
-    assert!(ideograph > m, "ideograph {ideograph} vs M {m}");
-    // Characters the font has, and other missing characters, keep their advance.
-    let tibetan_missing = measure_text_width(&face, 16.0, "\u{0F00}");
-    assert!(tibetan_missing < 10.0, "{tibetan_missing}");
+    let size = 11.0 * 96.0 / 72.0;
+    // 15 px em: ideographs draw 16 px (1.06 em), Hangul 15 px (1 em).
+    let width = |t| compute_text_measurement::pixel_text_width(&face, size, t, None);
+    assert_eq!(width("你"), 16.0);
+    assert_eq!(width("한"), 15.0);
+    assert!(width("M") < 16.0, "{}", width("M"));
+    // Other characters the font lacks keep the .notdef advance.
+    assert!(width("\u{0F00}") < 10.0, "{}", width("\u{0F00}"));
 }
 
 #[test]

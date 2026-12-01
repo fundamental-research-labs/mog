@@ -1,4 +1,4 @@
-use rustybuzz::{Face, UnicodeBuffer};
+use rustybuzz::Face;
 use tiny_skia::Color;
 use tiny_skia_path::PathBuilder;
 use ttf_parser::GlyphId;
@@ -138,13 +138,13 @@ pub fn render_text(
     if upem == 0.0 {
         return;
     }
-    let scale = run.font_size / upem;
+    // Glyphs are drawn at a whole-pixel em and advance by whole pixels, as
+    // Windows draws them for Excel, so widths match `measure_text_advance`.
+    let em = compute_text_measurement::pixel_em(run.font_size);
+    let scale = em / upem;
     let dpr = canvas.dpr();
 
-    let mut buffer = UnicodeBuffer::new();
-    buffer.push_str(run.text);
-    let output = rustybuzz::shape(face, &[], buffer);
-
+    let output = compute_text_measurement::shape_text(face, run.text);
     let positions = output.glyph_positions();
     let infos = output.glyph_infos();
     let mut cursor_x = run.x;
@@ -158,27 +158,21 @@ pub fn render_text(
         }
         // A missing East Asian glyph takes the width Excel's fallback font
         // gives it, so lines lay out as measured.
-        let advance = compute_text_measurement::glyph_advance(
+        cursor_x += compute_text_measurement::pixel_glyph_advance(
+            face,
+            em,
             run.text,
             info.cluster,
             info.glyph_id,
-            pos.x_advance,
-            upem,
+            None,
         );
-        cursor_x += advance as f32 * scale;
     }
 }
 
-/// Measure the total advance width of shaped text in CSS pixels.
+/// Width `render_text` draws `text` at, in CSS pixels: whole-pixel glyph
+/// advances at a whole-pixel em.
 pub fn measure_text_advance(face: &Face<'_>, font_size: f32, text: &str) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let upem = face.units_per_em() as f32;
-    if upem == 0.0 {
-        return 0.0;
-    }
-    compute_text_measurement::measure_text_width(face, font_size, text)
+    compute_text_measurement::pixel_text_width(face, font_size, text, None)
 }
 
 /// Get the ascender in CSS pixels for a font face at the given size.
@@ -244,19 +238,19 @@ mod tests {
 
     #[test]
     fn measure_advance_cross_check() {
-        // measure_text_advance and compute_text_measurement::measure_text_width
-        // use the same rustybuzz shaping — they must return identical values.
+        // measure_text_advance is the width render_text draws at; Excel lays
+        // text out at that width times EXCEL_TEXT_SCALE.
         let db = shared_font_db();
         let (_, entry) = db.resolve("Carlito").unwrap();
         let face = entry.face().unwrap();
         for text in &["Hello World", "12345.67", "MMMM", "iiiii"] {
             for &size in &[8.0, 11.0, 14.0, 24.0] {
                 let ours = measure_text_advance(&face, size, text);
-                let theirs = compute_text_measurement::measure_text_width(&face, size, text);
-                assert!(
-                    (ours - theirs).abs() < 0.001,
-                    "advance mismatch for {text:?} at {size}pt: ours={ours}, theirs={theirs}"
-                );
+                let theirs = compute_text_measurement::pixel_text_width(&face, size, text, None);
+                assert_eq!(ours, theirs, "{text:?} at {size}px");
+                assert_eq!(ours.fract(), 0.0, "whole pixels: {text:?} {ours}");
+                let excel = compute_text_measurement::excel_text_width(&face, size, text, None);
+                assert!((excel - ours * compute_text_measurement::EXCEL_TEXT_SCALE).abs() < 0.001);
             }
         }
     }
@@ -269,9 +263,14 @@ mod tests {
         let r_face = regular.face().unwrap();
         let b_face = bold.face().unwrap();
         let text = "XXXXXXXXXX";
+        // Bold is wider in design units; drawn in whole pixels at a small size
+        // it can round to the same width, as in Excel.
+        let rw = compute_text_measurement::measure_text_width(&r_face, 11.0, text);
+        let bw = compute_text_measurement::measure_text_width(&b_face, 11.0, text);
+        assert!(bw > rw, "expected bold ({bw}) > regular ({rw})");
         let rw = measure_text_advance(&r_face, 11.0, text);
         let bw = measure_text_advance(&b_face, 11.0, text);
-        assert!(bw > rw, "expected bold ({bw}) > regular ({rw})");
+        assert!(bw >= rw, "expected bold ({bw}) >= regular ({rw})");
     }
 
     #[test]
@@ -396,7 +395,14 @@ mod tests {
         let face = entry.face().unwrap();
         let text = "2027 funding is better than the advance notice implied";
         for width in [30.0_f32, 64.0, 90.0, 200.0] {
-            let lines = cell_lines(&face, 11.0, text, true, width, 4.0);
+            let lines = cell_lines(
+                &face,
+                11.0,
+                text,
+                true,
+                width,
+                compute_text_measurement::cell_measure::WRAP_PADDING,
+            );
             let line_h = compute_text_measurement::excel_line_metrics(&face, 11.0).height;
             let fitted = compute_text_measurement::measure_cell_height(
                 &db, "Carlito", 11.0, false, false, true, text, width,

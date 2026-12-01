@@ -1,9 +1,10 @@
 use rustybuzz::Face;
 
 use crate::font_db;
-use crate::shaper::measure_text_width;
+use crate::shaper::excel_text_width;
 
 /// Wrap text at `max_width` pixels and return the number of resulting lines.
+/// Lines are measured at Excel's layout width ([`excel_text_width`]).
 ///
 /// Break rules (Excel's wrap-text behaviour):
 /// - Explicit `\n` (and `\r\n`) always start a new line
@@ -75,7 +76,7 @@ fn paragraph_line_starts(
     max_width: f32,
 ) -> Vec<usize> {
     let fits = |from: usize, to: usize| {
-        measure_text_width(face, font_size, text[from..to].trim_end()) <= max_width
+        excel_text_width(face, font_size, text[from..to].trim_end(), None) <= max_width
     };
     let breaks = find_break_opportunities(text);
     let mut starts = vec![0];
@@ -217,7 +218,7 @@ mod tests {
     #[test]
     fn wrap_short_text_fits_in_one_line() {
         let face = face_for("Carlito");
-        let w = crate::shaper::measure_text_width(&face, 16.0, "Hi");
+        let w = crate::shaper::excel_text_width(&face, 16.0, "Hi", None);
         assert_eq!(wrap_text(&face, 16.0, "Hi", w + 50.0), 1);
     }
 
@@ -246,8 +247,8 @@ mod tests {
     fn wrap_two_words_forced_to_two_lines() {
         let face = face_for("Liberation Mono");
 
-        let word_w = crate::shaper::measure_text_width(&face, 16.0, "AAAA");
-        let space_w = crate::shaper::measure_text_width(&face, 16.0, " ");
+        let word_w = crate::shaper::excel_text_width(&face, 16.0, "AAAA", None);
+        let space_w = crate::shaper::excel_text_width(&face, 16.0, " ", None);
         let total = word_w * 2.0 + space_w;
 
         let max_width = word_w + space_w + 1.0;
@@ -264,7 +265,7 @@ mod tests {
     fn wrap_force_break_unbreakable_token() {
         let face = face_for("Liberation Mono");
 
-        let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
+        let char_w = crate::shaper::excel_text_width(&face, 16.0, "A", None);
         let max_width = char_w * 5.0;
 
         // Excel breaks a word wider than the cell between characters.
@@ -284,7 +285,7 @@ mod tests {
     fn wrap_cjk_characters_break_individually() {
         let face = face_for("Carlito");
 
-        let cjk_w = crate::shaper::measure_text_width(&face, 16.0, "你");
+        let cjk_w = crate::shaper::excel_text_width(&face, 16.0, "你", None);
         let max_width = cjk_w * 1.5;
 
         let lines = wrap_text(&face, 16.0, "你好世", max_width);
@@ -295,8 +296,8 @@ mod tests {
     fn wrap_mixed_latin_and_cjk() {
         let face = face_for("Carlito");
 
-        let hi_w = crate::shaper::measure_text_width(&face, 16.0, "Hi");
-        let cjk_w = crate::shaper::measure_text_width(&face, 16.0, "你");
+        let hi_w = crate::shaper::excel_text_width(&face, 16.0, "Hi", None);
+        let cjk_w = crate::shaper::excel_text_width(&face, 16.0, "你", None);
         let max_width = hi_w + cjk_w * 1.5;
 
         let lines = wrap_text(&face, 16.0, "Hi你好", max_width);
@@ -307,7 +308,7 @@ mod tests {
     fn wrap_newlines_and_wrapping_combined() {
         let face = face_for("Liberation Mono");
 
-        let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
+        let char_w = crate::shaper::excel_text_width(&face, 16.0, "A", None);
         let max_width = char_w * 6.5;
 
         let lines = wrap_text(&face, 16.0, "AAA AAA\nBBB BBB", max_width);
@@ -318,7 +319,7 @@ mod tests {
     fn wrap_multiple_words_counts_lines_correctly() {
         let face = face_for("Liberation Mono");
 
-        let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
+        let char_w = crate::shaper::excel_text_width(&face, 16.0, "A", None);
         let max_width = char_w * 10.5;
 
         let lines = wrap_text(&face, 16.0, "AAAA AAAA AAAA AAAA", max_width);
@@ -352,7 +353,7 @@ mod tests {
     #[test]
     fn wrap_lines_returns_text_of_each_line() {
         let face = face_for("Liberation Mono");
-        let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
+        let char_w = crate::shaper::excel_text_width(&face, 16.0, "A", None);
         let lines = wrap_lines(&face, 16.0, "AAAA BBBB CCCC\nDD", char_w * 10.5);
         assert_eq!(lines, vec!["AAAA BBBB ", "CCCC", "DD"]);
     }
@@ -397,7 +398,7 @@ mod tests {
     #[test]
     fn wrap_lines_breaks_overlong_words_between_characters() {
         let face = face_for("Liberation Mono");
-        let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
+        let char_w = crate::shaper::excel_text_width(&face, 16.0, "A", None);
         let lines = wrap_lines(&face, 16.0, "Healthcare plans", char_w * 7.5);
         assert_eq!(lines, vec!["Healthc", "are ", "plans"]);
         // A cell narrower than one character still makes progress.
@@ -408,7 +409,7 @@ mod tests {
     #[test]
     fn wrap_lines_breaks_after_hyphens_inside_words() {
         let face = face_for("Liberation Mono");
-        let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
+        let char_w = crate::shaper::excel_text_width(&face, 16.0, "A", None);
         assert_eq!(
             wrap_lines(&face, 16.0, "2026-03-31", char_w * 8.5),
             vec!["2026-03-", "31"]
@@ -424,7 +425,7 @@ mod tests {
     #[test]
     fn trailing_spaces_do_not_force_a_break() {
         let face = face_for("Liberation Mono");
-        let char_w = crate::shaper::measure_text_width(&face, 16.0, "A");
+        let char_w = crate::shaper::excel_text_width(&face, 16.0, "A", None);
         // "AAAA " is 5 chars but fits a 4.5-char cell because the space is trailing.
         assert_eq!(wrap_text(&face, 16.0, "AAAA BBBB", char_w * 4.5), 2);
         assert_eq!(wrap_text(&face, 16.0, "AAAA   ", char_w * 4.5), 1);

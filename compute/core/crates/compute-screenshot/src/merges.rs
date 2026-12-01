@@ -170,7 +170,8 @@ fn render_merge_text(canvas: &mut SheetCanvas, merge_text: MergeText<'_>) {
         merge_text.text,
         format.wrap_text.unwrap_or(false),
         rect.w,
-        CELL_PADDING,
+        // Lines wrap where Excel wraps them.
+        compute_text_measurement::cell_measure::WRAP_PADDING,
     );
     let line_widths: Vec<f32> = lines
         .iter()

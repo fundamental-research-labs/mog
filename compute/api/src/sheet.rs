@@ -455,6 +455,27 @@ impl Sheet {
         structure::SheetStructure::new(self.dispatch.clone(), self.sheet_id)
     }
 
+    /// Render an inclusive, zero-based cell range to PNG bytes.
+    ///
+    /// Includes column letters and row numbers. Draws values with their number formats, fills, fonts, borders, merges,
+    /// column widths and wrapped text. Rows without a stored height grow to
+    /// fit wrapped text, as Excel sizes them on open. `max_width` and
+    /// `max_height` (pixels) scale the image down to fit when set.
+    pub fn capture_png(
+        &self,
+        (start_row, start_col, end_row, end_col): (u32, u32, u32, u32),
+        max_width: Option<u32>,
+        max_height: Option<u32>,
+    ) -> Result<Vec<u8>, ComputeApiError> {
+        let sid = self.sheet_id;
+        self.dispatch.query_engine(move |e| {
+            e.capture_screenshot(
+                &sid, start_row, start_col, end_row, end_col, 1.0, true, true, max_width,
+                max_height,
+            )
+        })
+    }
+
     /// Layout operations (row heights, col widths, visibility).
     pub fn layout(&self) -> layout::SheetLayout {
         layout::SheetLayout::new(self.dispatch.clone(), self.sheet_id)

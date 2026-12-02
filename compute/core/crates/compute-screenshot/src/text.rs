@@ -1,9 +1,19 @@
-use rustybuzz::{Face, UnicodeBuffer};
+use rustybuzz::Face;
 use tiny_skia::Color;
 use tiny_skia_path::PathBuilder;
 use ttf_parser::GlyphId;
 
 use crate::canvas::SheetCanvas;
+
+/// CSS pixels per typographic point. Sheet geometry is in 96-dpi pixels
+/// (64px default column, 20px default row, as in Excel), so a font size in
+/// points must be converted before text is drawn or measured against it.
+pub const PX_PER_PT: f32 = 96.0 / 72.0;
+
+/// Font size in pixels for a format's size in points (default 11 pt).
+pub fn font_px(points: Option<f64>) -> f32 {
+    points.unwrap_or(11.0) as f32 * PX_PER_PT
+}
 
 pub struct TextRun<'a> {
     pub font_size: f32,
@@ -19,6 +29,31 @@ pub struct TextRun<'a> {
 pub fn hard_lines(text: &str) -> Vec<&str> {
     text.split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect()
+}
+
+/// Lines to draw for a cell's text.
+///
+/// Wrapped cells break at the same points the autofit row-height measurement
+/// uses (`compute_text_measurement::wrap_lines`), inside the cell width minus
+/// horizontal padding, so a fitted row always holds exactly the drawn lines.
+/// Unwrapped cells keep only their explicit line breaks. Trailing whitespace at
+/// a soft break is dropped so alignment matches the visible text.
+pub fn cell_lines<'a>(
+    face: &Face<'_>,
+    font_size: f32,
+    text: &'a str,
+    wrap: bool,
+    cell_width: f32,
+    padding: f32,
+) -> Vec<&'a str> {
+    let wrap_width = cell_width - padding * 2.0;
+    if !wrap || wrap_width <= 0.0 {
+        return hard_lines(text);
+    }
+    compute_text_measurement::wrap_lines(face, font_size, text, wrap_width)
+        .into_iter()
+        .map(|line| line.trim_end_matches([' ', '\t']))
         .collect()
 }
 
@@ -103,13 +138,13 @@ pub fn render_text(
     if upem == 0.0 {
         return;
     }
-    let scale = run.font_size / upem;
+    // Glyphs are drawn at a whole-pixel em and advance by whole pixels, as
+    // Windows draws them for Excel, so widths match `measure_text_advance`.
+    let em = compute_text_measurement::pixel_em(run.font_size);
+    let scale = em / upem;
     let dpr = canvas.dpr();
 
-    let mut buffer = UnicodeBuffer::new();
-    buffer.push_str(run.text);
-    let output = rustybuzz::shape(face, &[], buffer);
-
+    let output = compute_text_measurement::shape_text(face, run.text);
     let positions = output.glyph_positions();
     let infos = output.glyph_infos();
     let mut cursor_x = run.x;
@@ -121,24 +156,23 @@ pub fn render_text(
             let ty = (run.y - pos.y_offset as f32 * scale) * dpr;
             canvas.fill_path_raw(&path, tx, ty, run.color);
         }
-        cursor_x += pos.x_advance as f32 * scale;
+        // A missing East Asian glyph takes the width Excel's fallback font
+        // gives it, so lines lay out as measured.
+        cursor_x += compute_text_measurement::pixel_glyph_advance(
+            face,
+            em,
+            run.text,
+            info.cluster,
+            info.glyph_id,
+            None,
+        );
     }
 }
 
-/// Measure the total advance width of shaped text in CSS pixels.
+/// Width `render_text` draws `text` at, in CSS pixels: whole-pixel glyph
+/// advances at a whole-pixel em.
 pub fn measure_text_advance(face: &Face<'_>, font_size: f32, text: &str) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let upem = face.units_per_em() as f32;
-    if upem == 0.0 {
-        return 0.0;
-    }
-    let mut buffer = UnicodeBuffer::new();
-    buffer.push_str(text);
-    let output = rustybuzz::shape(face, &[], buffer);
-    let total: i32 = output.glyph_positions().iter().map(|p| p.x_advance).sum();
-    total as f32 * font_size / upem
+    compute_text_measurement::pixel_text_width(face, font_size, text, None)
 }
 
 /// Get the ascender in CSS pixels for a font face at the given size.
@@ -204,19 +238,19 @@ mod tests {
 
     #[test]
     fn measure_advance_cross_check() {
-        // measure_text_advance and compute_text_measurement::measure_text_width
-        // use the same rustybuzz shaping — they must return identical values.
+        // measure_text_advance is the width render_text draws at; Excel lays
+        // text out at that width times EXCEL_TEXT_SCALE.
         let db = shared_font_db();
         let (_, entry) = db.resolve("Carlito").unwrap();
         let face = entry.face().unwrap();
         for text in &["Hello World", "12345.67", "MMMM", "iiiii"] {
             for &size in &[8.0, 11.0, 14.0, 24.0] {
                 let ours = measure_text_advance(&face, size, text);
-                let theirs = compute_text_measurement::measure_text_width(&face, size, text);
-                assert!(
-                    (ours - theirs).abs() < 0.001,
-                    "advance mismatch for {text:?} at {size}pt: ours={ours}, theirs={theirs}"
-                );
+                let theirs = compute_text_measurement::pixel_text_width(&face, size, text, None);
+                assert_eq!(ours, theirs, "{text:?} at {size}px");
+                assert_eq!(ours.fract(), 0.0, "whole pixels: {text:?} {ours}");
+                let excel = compute_text_measurement::excel_text_width(&face, size, text, None);
+                assert!((excel - ours * compute_text_measurement::EXCEL_TEXT_SCALE).abs() < 0.001);
             }
         }
     }
@@ -229,9 +263,14 @@ mod tests {
         let r_face = regular.face().unwrap();
         let b_face = bold.face().unwrap();
         let text = "XXXXXXXXXX";
+        // Bold is wider in design units; drawn in whole pixels at a small size
+        // it can round to the same width, as in Excel.
+        let rw = compute_text_measurement::measure_text_width(&r_face, 11.0, text);
+        let bw = compute_text_measurement::measure_text_width(&b_face, 11.0, text);
+        assert!(bw > rw, "expected bold ({bw}) > regular ({rw})");
         let rw = measure_text_advance(&r_face, 11.0, text);
         let bw = measure_text_advance(&b_face, 11.0, text);
-        assert!(bw > rw, "expected bold ({bw}) > regular ({rw})");
+        assert!(bw >= rw, "expected bold ({bw}) >= regular ({rw})");
     }
 
     #[test]
@@ -330,5 +369,49 @@ mod tests {
         let lh = line_height_px(&face, 11.0);
         assert!(asc > 0.0);
         assert!(lh > asc, "line_height should be > ascender");
+    }
+
+    #[test]
+    fn cell_lines_wraps_only_when_wrap_is_on() {
+        let db = compute_text_measurement::FontDb::with_defaults();
+        let (_, entry) = db.resolve("Carlito").unwrap();
+        let face = entry.face().unwrap();
+        let text = "Managed care; value-based care";
+        assert_eq!(cell_lines(&face, 11.0, text, false, 40.0, 4.0), vec![text]);
+        let wrapped = cell_lines(&face, 11.0, text, true, 40.0, 4.0);
+        assert!(
+            wrapped.len() > 2,
+            "narrow wrapped cell should break: {wrapped:?}"
+        );
+        assert!(wrapped.iter().all(|line| !line.ends_with(' ')));
+        assert_eq!(wrapped.concat().replace(' ', ""), text.replace(' ', ""));
+        assert_eq!(cell_lines(&face, 11.0, text, true, 1000.0, 4.0), vec![text]);
+    }
+
+    #[test]
+    fn cell_lines_line_count_matches_autofit_measurement() {
+        let db = compute_text_measurement::FontDb::with_defaults();
+        let (_, entry) = db.resolve("Carlito").unwrap();
+        let face = entry.face().unwrap();
+        let text = "2027 funding is better than the advance notice implied";
+        for width in [30.0_f32, 64.0, 90.0, 200.0] {
+            let lines = cell_lines(
+                &face,
+                11.0,
+                text,
+                true,
+                width,
+                compute_text_measurement::cell_measure::WRAP_PADDING,
+            );
+            let line_h = compute_text_measurement::excel_line_metrics(&face, 11.0).height;
+            let fitted = compute_text_measurement::measure_cell_height(
+                &db, "Carlito", 11.0, false, false, true, text, width,
+            );
+            assert_eq!(
+                (fitted / line_h).round() as usize,
+                lines.len(),
+                "width {width}"
+            );
+        }
     }
 }

@@ -7,8 +7,9 @@ use crate::canvas::{CssRect, SheetCanvas};
 use crate::colors;
 use crate::text;
 
-/// Default font size in points (Calibri 11pt equivalent).
-const DEFAULT_FONT_SIZE: f32 = 11.0;
+/// Default font size in pixels (Calibri 11 pt).
+#[cfg(test)]
+const DEFAULT_FONT_SIZE: f32 = 11.0 * text::PX_PER_PT;
 /// Default font family.
 const DEFAULT_FONT_FAMILY: &str = "Calibri";
 /// Cell horizontal padding in CSS pixels.
@@ -193,10 +194,7 @@ fn render_cell_text(canvas: &mut SheetCanvas, cell_text: CellText<'_>) {
     let family = format.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
     let bold = format.bold.unwrap_or(false);
     let italic = format.italic.unwrap_or(false);
-    let font_size = format
-        .font_size
-        .map(|fs| fs.points() as f32)
-        .unwrap_or(DEFAULT_FONT_SIZE);
+    let font_size = text::font_px(format.font_size.map(|fs| fs.points()));
 
     let (_, entry) = match cell_text.font_db.resolve_styled(family, bold, italic) {
         Some(e) => e,
@@ -221,14 +219,24 @@ fn render_cell_text(canvas: &mut SheetCanvas, cell_text: CellText<'_>) {
         })
         .unwrap_or(colors::BLACK);
 
-    let lines = text::hard_lines(cell_text.text);
+    let lines = text::cell_lines(
+        &buzz_face,
+        font_size,
+        cell_text.text,
+        format.wrap_text.unwrap_or(false),
+        rect.w,
+        // Lines wrap where Excel wraps them.
+        compute_text_measurement::cell_measure::WRAP_PADDING,
+    );
     let line_widths: Vec<f32> = lines
         .iter()
         .map(|line| text::measure_text_advance(&buzz_face, font_size, line))
         .collect();
     let text_w = line_widths.iter().copied().fold(0.0, f32::max);
-    let ascender = text::ascender_px(&buzz_face, font_size);
-    let line_h = text::line_height_px(&buzz_face, font_size);
+    // Lines are spaced and placed as Excel lays out rows, so a row autofit
+    // sized for N lines holds exactly N lines.
+    let line_metrics = compute_text_measurement::excel_line_metrics(&buzz_face, font_size);
+    let line_h = line_metrics.height;
     let text_h = line_h * lines.len() as f32;
     let clip_rect = text_clip_rect(&cell_text, text_w);
 
@@ -237,9 +245,9 @@ fn render_cell_text(canvas: &mut SheetCanvas, cell_text: CellText<'_>) {
     let h_align = format.horizontal_align.unwrap_or(HorizontalAlign::General);
     let v_align = format.vertical_align.unwrap_or(CellVerticalAlign::Bottom);
     let first_baseline_y = match v_align {
-        CellVerticalAlign::Top => rect.y + ascender + 2.0,
-        CellVerticalAlign::Middle => rect.y + (rect.h - text_h) / 2.0 + ascender,
-        _ => rect.y + rect.h - (text_h - ascender) - 2.0,
+        CellVerticalAlign::Top => rect.y + line_metrics.baseline,
+        CellVerticalAlign::Middle => rect.y + (rect.h - text_h) / 2.0 + line_metrics.baseline,
+        _ => rect.y + rect.h - text_h + line_metrics.baseline,
     };
 
     canvas.set_clip(clip_rect.x, clip_rect.y, clip_rect.w, clip_rect.h);
@@ -983,5 +991,50 @@ mod tests {
         // Cell at row 0 has zero height → no text rendered
         // The first row area should remain entirely white
         assert_rect_white(&canvas, 0, 0, 64, 1, "hidden cell row should be white");
+    }
+
+    fn wrapped_cell_text_rows(wrap: bool) -> (u32, u32) {
+        let db = shared_font_db();
+        let mut data = make_viewport_data(vec![make_cell(
+            0,
+            0,
+            "Elevated procedure and acute-care use remains above plan",
+        )]);
+        data.format_palette[0] = CellFormat {
+            wrap_text: Some(wrap),
+            ..CellFormat::default()
+        };
+        // One 64px column, one 100px row.
+        data.row_positions = vec![0.0, 100.0, 120.0, 140.0, 160.0, 180.0];
+        let mut canvas = SheetCanvas::new(320, 180, 1.0);
+        render_cells(
+            &mut canvas,
+            &data,
+            &data.row_positions,
+            &data.col_positions,
+            0.0,
+            0.0,
+            db,
+        );
+        let (top, bottom) =
+            find_text_vertical_bounds(&canvas, 0, 100, 0, 64, 128).expect("text drawn");
+        let (left, right) =
+            find_text_horizontal_bounds(&canvas, 0, 100, 0, 320, 128).expect("text drawn");
+        assert!(left < right);
+        (bottom - top, right)
+    }
+
+    #[test]
+    fn wrapped_cell_draws_several_lines_inside_its_column() {
+        let (one_line_h, _) = wrapped_cell_text_rows(false);
+        let (wrapped_h, wrapped_right) = wrapped_cell_text_rows(true);
+        assert!(
+            wrapped_h > one_line_h * 3,
+            "wrapped text should stack lines: {wrapped_h} vs {one_line_h}"
+        );
+        assert!(
+            wrapped_right <= 64,
+            "wrapped text stays inside its 64px column, reached x={wrapped_right}"
+        );
     }
 }

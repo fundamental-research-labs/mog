@@ -7,8 +7,6 @@ use crate::canvas::{CssRect, SheetCanvas};
 use crate::colors;
 use crate::text;
 
-/// Default font size for merged cell text.
-const DEFAULT_FONT_SIZE: f32 = 11.0;
 const DEFAULT_FONT_FAMILY: &str = "Calibri";
 const CELL_PADDING: f32 = 4.0;
 
@@ -142,10 +140,7 @@ fn render_merge_text(canvas: &mut SheetCanvas, merge_text: MergeText<'_>) {
     let family = format.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
     let bold = format.bold.unwrap_or(false);
     let italic = format.italic.unwrap_or(false);
-    let font_size = format
-        .font_size
-        .map(|fs| fs.points() as f32)
-        .unwrap_or(DEFAULT_FONT_SIZE);
+    let font_size = text::font_px(format.font_size.map(|fs| fs.points()));
 
     let (_, entry) = match merge_text.font_db.resolve_styled(family, bold, italic) {
         Some(e) => e,
@@ -169,13 +164,23 @@ fn render_merge_text(canvas: &mut SheetCanvas, merge_text: MergeText<'_>) {
         })
         .unwrap_or(colors::BLACK);
 
-    let lines = text::hard_lines(merge_text.text);
+    let lines = text::cell_lines(
+        &buzz_face,
+        font_size,
+        merge_text.text,
+        format.wrap_text.unwrap_or(false),
+        rect.w,
+        // Lines wrap where Excel wraps them.
+        compute_text_measurement::cell_measure::WRAP_PADDING,
+    );
     let line_widths: Vec<f32> = lines
         .iter()
         .map(|line| text::measure_text_advance(&buzz_face, font_size, line))
         .collect();
-    let ascender = text::ascender_px(&buzz_face, font_size);
-    let line_h = text::line_height_px(&buzz_face, font_size);
+    // Lines are spaced and placed as Excel lays out rows, so a row autofit
+    // sized for N lines holds exactly N lines.
+    let line_metrics = compute_text_measurement::excel_line_metrics(&buzz_face, font_size);
+    let line_h = line_metrics.height;
     let text_h = line_h * lines.len() as f32;
 
     use domain_types::CellVerticalAlign;
@@ -183,9 +188,9 @@ fn render_merge_text(canvas: &mut SheetCanvas, merge_text: MergeText<'_>) {
     let h_align = format.horizontal_align.unwrap_or(HorizontalAlign::Center);
     let v_align = format.vertical_align.unwrap_or(CellVerticalAlign::Middle);
     let first_baseline_y = match v_align {
-        CellVerticalAlign::Top => rect.y + ascender + 2.0,
-        CellVerticalAlign::Bottom => rect.y + rect.h - (text_h - ascender) - 2.0,
-        _ => rect.y + (rect.h - text_h) / 2.0 + ascender,
+        CellVerticalAlign::Top => rect.y + line_metrics.baseline,
+        CellVerticalAlign::Bottom => rect.y + rect.h - text_h + line_metrics.baseline,
+        _ => rect.y + (rect.h - text_h) / 2.0 + line_metrics.baseline,
     };
 
     canvas.set_clip(rect.x, rect.y, rect.w, rect.h);
@@ -479,5 +484,46 @@ mod tests {
 
         // Interior should be white (no text, no gridlines)
         assert_pixel_white(&canvas, 160, 40, "merge interior should be white");
+    }
+
+    fn wrapped_merge_text_extent(wrap: bool) -> u32 {
+        let db = shared_font_db();
+        let mut data = make_merge_data();
+        data.cells[0].formatted =
+            Some("Elevated procedure and acute-care use remains above plan".to_string());
+        data.format_palette[0] = CellFormat {
+            wrap_text: Some(wrap),
+            ..CellFormat::default()
+        };
+        // Merge A1:B4 so the text has 128px x 80px to wrap into.
+        data.merges[0] = RenderViewportMerge {
+            start_row: 0,
+            start_col: 0,
+            end_row: 3,
+            end_col: 1,
+        };
+        let mut canvas = SheetCanvas::new(320, 100, 1.0);
+        render_merges(
+            &mut canvas,
+            &data,
+            &data.row_positions,
+            &data.col_positions,
+            0.0,
+            0.0,
+            db,
+        );
+        let (top, bottom) =
+            find_text_vertical_bounds(&canvas, 0, 80, 0, 128, 128).expect("merge text drawn");
+        bottom - top
+    }
+
+    #[test]
+    fn wrapped_merge_text_draws_several_lines() {
+        let one_line = wrapped_merge_text_extent(false);
+        let wrapped = wrapped_merge_text_extent(true);
+        assert!(
+            wrapped > one_line * 3,
+            "wrapped merge should span several lines: {wrapped} vs {one_line}"
+        );
     }
 }

@@ -65,9 +65,6 @@ pub(crate) struct EngineStores {
     /// Font database for text measurement (autofit, PDF export).
     /// Bundled fonts are loaded only by autofit or screenshot requests.
     pub(super) font_db: OnceLock<compute_text_measurement::FontDb>,
-
-    /// Text measurement cache (shared across autofit calls).
-    pub(super) measurement_cache: compute_text_measurement::MeasurementCache,
 }
 
 pub(super) struct PixelLayoutEntry {

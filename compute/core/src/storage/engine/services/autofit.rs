@@ -20,14 +20,14 @@ use crate::storage::engine::stores::EngineStores;
 use crate::storage::properties;
 use crate::storage::sheet::{dimensions, merges};
 
-/// Maximum autofit column width in pixels.
-const MAX_AUTOFIT_WIDTH: Pixels = Pixels(500.0);
-/// Maximum autofit row height in pixels (Excel max).
-const MAX_AUTOFIT_HEIGHT: Pixels = Pixels(409.0);
+/// CSS pixels per typographic point (font sizes are stored in points).
+const PX_PER_PT: f32 = 96.0 / 72.0;
+/// Excel's widest column, in characters of the Normal font's digit width.
+const MAX_COLUMN_WIDTH_CHARS: f64 = 255.0;
+/// Excel's tallest row, 409 pt, in pixels.
+const MAX_AUTOFIT_HEIGHT: Pixels = Pixels(409.0 * PX_PER_PT as f64);
 /// Minimum column width in pixels.
 const MIN_COL_WIDTH: Pixels = Pixels(20.0);
-/// Minimum row height in pixels.
-const MIN_ROW_HEIGHT: Pixels = Pixels(16.0);
 
 // ---------------------------------------------------------------------------
 // Read-only: compute optimal dimension without setting it
@@ -48,7 +48,7 @@ pub(in crate::storage::engine) fn auto_fit_column(
 
     let max_row = grid.row_count();
 
-    // Collect cells to measure (avoids borrow conflict with stores.measurement_cache)
+    // Collect cells to measure (avoids borrow conflicts with stores)
     let cells_to_measure: Vec<_> = cell_store
         .get_sheet(sheet_id)
         .into_iter()
@@ -94,9 +94,10 @@ pub(in crate::storage::engine) fn auto_fit_column(
         }
     }
 
-    Ok(Pixels(
-        max_width.0.clamp(MIN_COL_WIDTH.0, MAX_AUTOFIT_WIDTH.0),
-    ))
+    // Excel autofits up to its widest column, 255 characters (1,790 px at a
+    // 7 px digit width), not a fixed pixel cap.
+    let widest = MAX_COLUMN_WIDTH_CHARS * stores.layout_metrics.column_width_mdw + 5.0;
+    Ok(Pixels(max_width.0.clamp(MIN_COL_WIDTH.0, widest)))
 }
 
 /// Compute optimal widths for multiple columns in a single call.
@@ -179,9 +180,74 @@ pub(in crate::storage::engine) fn auto_fit_row(
         return Ok(default);
     }
 
+    // Excel never fits a row below one line of the workbook's Normal font:
+    // the row's empty cells use it (an 8 pt line in a Calibri 11 workbook
+    // fits to 15 pt, not 11.25 pt).
+    let normal_line = normal_font_line_height(stores);
     Ok(Pixels(
-        max_height.0.clamp(MIN_ROW_HEIGHT.0, MAX_AUTOFIT_HEIGHT.0),
+        max_height.0.max(normal_line).min(MAX_AUTOFIT_HEIGHT.0),
     ))
+}
+
+/// Font family and pixel size autofit measures a cell with. A cell without
+/// its own font uses the workbook's Normal style font.
+fn autofit_font(stores: &EngineStores, effective: &domain_types::CellFormat) -> (String, f32) {
+    // The cascade already applies the Normal style, so this lookup only runs
+    // for a format that never went through it.
+    let normal = || properties::get_workbook_base_format(&stores.storage);
+    let family = effective
+        .font_family
+        .clone()
+        .or_else(|| normal().font_family)
+        .unwrap_or_else(|| "Calibri".to_string());
+    // Layout is in 96-dpi pixels; the measurement functions take pixels.
+    let size_pt = effective
+        .font_size
+        .or_else(|| normal().font_size)
+        .map(|s| s.points() as f32)
+        .unwrap_or(11.0);
+    (family, size_pt * PX_PER_PT)
+}
+
+/// Excel's column unit is the maximum digit width of the Normal font as
+/// Windows draws it (Calibri 11 pt: 7 px), so text in the Normal font's face
+/// at its size draws digits exactly that wide. Returns that width for such
+/// text, `None` otherwise.
+fn normal_font_digit_width(
+    stores: &mut EngineStores,
+    family: &str,
+    size: f32,
+    bold: bool,
+    italic: bool,
+) -> Option<f32> {
+    let (normal_family, normal_size) = autofit_font(stores, &domain_types::CellFormat::default());
+    if text_measure::pixel_em(normal_size) != text_measure::pixel_em(size) {
+        return None;
+    }
+    let mdw = stores.layout_metrics.column_width_mdw as f32;
+    let db = stores
+        .font_db
+        .get_or_init(compute_text_measurement::FontDb::with_defaults);
+    let face = db.resolve_styled(family, bold, italic)?.0;
+    let normal_face = db.resolve_styled(&normal_family, bold, italic)?.0;
+    (face == normal_face).then_some(mdw)
+}
+
+/// Height of one line of the workbook's Normal style font, in pixels.
+fn normal_font_line_height(stores: &mut EngineStores) -> f64 {
+    let (family, size) = autofit_font(stores, &domain_types::CellFormat::default());
+    text_measure::measure_cell_height(
+        stores
+            .font_db
+            .get_or_init(compute_text_measurement::FontDb::with_defaults),
+        &family,
+        size,
+        false,
+        false,
+        false,
+        "0",
+        0.0,
+    ) as f64
 }
 
 /// Compute optimal heights for multiple rows in a single call.
@@ -305,11 +371,7 @@ fn measure_cell_width_for_autofit(
         return 0.0;
     }
 
-    let font_family = effective.font_family.as_deref().unwrap_or("Calibri");
-    let font_size = effective
-        .font_size
-        .map(|s| s.points() as f32)
-        .unwrap_or(11.0);
+    let (font_family, font_size) = autofit_font(stores, &effective);
     let bold = effective.bold.unwrap_or(false);
     let italic = effective.italic.unwrap_or(false);
     let indent = effective.indent.unwrap_or(0);
@@ -320,7 +382,7 @@ fn measure_cell_width_for_autofit(
             stores
                 .font_db
                 .get_or_init(compute_text_measurement::FontDb::with_defaults),
-            font_family,
+            &font_family,
             font_size,
             bold,
             italic,
@@ -330,32 +392,18 @@ fn measure_cell_width_for_autofit(
         return w as f64;
     }
 
-    // Check cache
-    if let Some((font_id, _)) = stores
-        .font_db
-        .get_or_init(compute_text_measurement::FontDb::with_defaults)
-        .resolve_styled(font_family, bold, italic)
-        && let Some(cached) = stores
-            .measurement_cache
-            .get(font_id, font_size, &display_text)
-    {
-        let indent_px = indent as f32 * text_measure::cell_measure::INDENT_WIDTH;
-        return (cached
-            + text_measure::cell_measure::CELL_PADDING * 2.0
-            + text_measure::cell_measure::AUTOFIT_PADDING
-            + indent_px) as f64;
-    }
-
-    let width = text_measure::measure_cell_width(
+    let digit_width = normal_font_digit_width(stores, &font_family, font_size, bold, italic);
+    let width = text_measure::measure_cell_width_with_digit_width(
         stores
             .font_db
             .get_or_init(compute_text_measurement::FontDb::with_defaults),
-        font_family,
+        &font_family,
         font_size,
         bold,
         italic,
         indent,
         &display_text,
+        digit_width,
     );
 
     width as f64
@@ -384,11 +432,7 @@ fn measure_cell_height_for_autofit(
         return 0.0;
     }
 
-    let font_family = effective.font_family.as_deref().unwrap_or("Calibri");
-    let font_size = effective
-        .font_size
-        .map(|s| s.points() as f32)
-        .unwrap_or(11.0);
+    let (font_family, font_size) = autofit_font(stores, &effective);
     let bold = effective.bold.unwrap_or(false);
     let italic = effective.italic.unwrap_or(false);
     let wrap_text = effective.wrap_text.unwrap_or(false);
@@ -399,7 +443,7 @@ fn measure_cell_height_for_autofit(
             stores
                 .font_db
                 .get_or_init(compute_text_measurement::FontDb::with_defaults),
-            font_family,
+            &font_family,
             font_size,
             bold,
             italic,
@@ -419,7 +463,7 @@ fn measure_cell_height_for_autofit(
         stores
             .font_db
             .get_or_init(compute_text_measurement::FontDb::with_defaults),
-        font_family,
+        &font_family,
         font_size,
         bold,
         italic,

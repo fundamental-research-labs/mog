@@ -61,6 +61,22 @@ impl SheetLayout {
             .and_then(|r| r.map_err(ComputeApiError::from))
     }
 
+    /// Size each column to fit its content, measured with the bundled fonts.
+    pub fn auto_fit_columns(&self, cols: Vec<u32>) -> Result<MutationResult, ComputeApiError> {
+        let sid = self.sheet_id;
+        self.dispatch
+            .call_engine(move |e| e.auto_fit_columns_and_set(&sid, cols))
+            .and_then(|r| r.map_err(ComputeApiError::from))
+    }
+
+    /// Size each row to fit its content, including wrapped text.
+    pub fn auto_fit_rows(&self, rows: Vec<u32>) -> Result<MutationResult, ComputeApiError> {
+        let sid = self.sheet_id;
+        self.dispatch
+            .call_engine(move |e| e.auto_fit_rows_and_set(&sid, rows))
+            .and_then(|r| r.map_err(ComputeApiError::from))
+    }
+
     /// Get the height of a row (returns 0 for hidden rows, default for unset).
     pub fn get_row_height(&self, row: u32) -> Result<f64, ComputeApiError> {
         let sid = self.sheet_id;

@@ -7,12 +7,14 @@ pub mod grid;
 pub mod headers;
 pub mod merges;
 pub mod options;
+pub mod row_fit;
 pub mod text;
 
 #[cfg(test)]
 pub(crate) mod test_helpers;
 
 pub use options::ScreenshotOptions;
+pub use row_fit::{apply_row_heights, fit_wrapped_rows, fitted_row_heights};
 
 use canvas::SheetCanvas;
 use charts::{ChartOverlay, render_chart_overlays};

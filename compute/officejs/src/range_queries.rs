@@ -34,6 +34,36 @@ impl ExtensionHandler for RangeQueriesHandler {
         let id = text(op, "id")?;
         let args = &op["args"];
         let method = text(op, "method")?;
+        if method == "image" {
+            let (start_row, start_col, end_row, end_col) = scope.bounds();
+            let rows = u64::from(end_row - start_row) + 1;
+            let cols = u64::from(end_col - start_col) + 1;
+            if rows > MAX_IMAGE_ROWS || cols > MAX_IMAGE_COLUMNS {
+                return Err(BatchError {
+                    code: "InvalidArgument",
+                    message: format!(
+                        "getImage supports at most {MAX_IMAGE_ROWS} rows and {MAX_IMAGE_COLUMNS} \
+                         columns; this range has {rows} rows and {cols} columns. \
+                         Capture a smaller range."
+                    ),
+                });
+            }
+            let png = sheet
+                .capture_png(
+                    (start_row, start_col, end_row, end_col),
+                    Some(MAX_IMAGE_PIXELS),
+                    Some(MAX_IMAGE_PIXELS),
+                )
+                .map_err(engine)?;
+            if png.is_empty() {
+                return Err(BatchError {
+                    code: "GeneralException",
+                    message: "The range could not be rendered to an image".into(),
+                });
+            }
+            context.result(id, json!(base64_encode(&png)));
+            return Ok(true);
+        }
         let found = match method {
             "used" => {
                 let values_only = optional_bool(&args[0], false)?;
@@ -176,6 +206,56 @@ impl ExtensionHandler for RangeQueriesHandler {
         Ok(true)
     }
 }
+/// `Range.getImage()` limits. Larger ranges are rejected before rendering so
+/// a whole-column request cannot allocate an enormous canvas.
+const MAX_IMAGE_ROWS: u64 = 1_000;
+const MAX_IMAGE_COLUMNS: u64 = 200;
+/// Longest image side in pixels; larger renders are scaled down to fit.
+const MAX_IMAGE_PIXELS: u32 = 4_096;
+
+/// Standard base64 (RFC 4648, padded), as returned by Office.js `getImage()`.
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if index <= chunk.len() {
+                out.push(ALPHABET[((n >> shift) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::base64_encode;
+
+    #[test]
+    fn base64_matches_rfc4648_vectors() {
+        for (input, expected) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64_encode(input.as_bytes()), expected);
+        }
+        assert_eq!(base64_encode(&[0xff, 0xfe, 0xfd, 0x00]), "//79AA==");
+    }
+}
+
 fn rect((sr, sc, er, ec): (u32, u32, u32, u32)) -> RangeAddress {
     RangeAddress::Cells {
         start_row: sr,

@@ -4,7 +4,7 @@ use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -12,7 +12,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-use super::{Config, Request, Result, State};
+use super::{ChangedOnDisk, Config, Request, Result, State};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_MESSAGE: u64 = 16 * 1024 * 1024;
@@ -191,9 +191,23 @@ pub(super) fn worker() -> Result<()> {
             let output = state.apply(&request)?;
             if request.close {
                 if !request.discard {
-                    warning = state
-                        .save()
-                        .map_err(|error| format!("{error}\nSession remains open."))?;
+                    warning = match state.save() {
+                        Ok(warning) => warning,
+                        // Ending every session is not a request to replace a file someone saved
+                        // after this session read it; the newer file stays.
+                        Err(error) if request.close_all && error.is::<ChangedOnDisk>() => {
+                            Some(format!("warning: not saved, kept the newer file: {error}"))
+                        }
+                        Err(error) if error.is::<ChangedOnDisk>() => {
+                            let path = state.output.as_deref().unwrap_or(Path::new("")).display();
+                            return Err(format!(
+                                "{error}\nSession remains open. Keep the newer file with --close --discard, \
+                                 replace it with --close -o {path}, or save elsewhere with --close -o <path>."
+                            )
+                            .into());
+                        }
+                        Err(error) => return Err(format!("{error}\nSession remains open.").into()),
+                    };
                 }
                 close = true;
             }

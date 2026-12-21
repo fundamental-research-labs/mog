@@ -585,6 +585,63 @@ fn session_input_defaults_to_in_place_and_discard_preserves_original() {
 }
 
 #[test]
+fn session_never_saves_over_a_file_changed_after_it_read_it() {
+    let f = Fixture::new();
+    f.ok(&["-e", WRITE, "-o", "result.xlsx"]);
+    // A verification session left open on the result, then a fix saved by a one-shot run.
+    let open = f.ok(&["-s", "-i", "result.xlsx"]);
+    f.ok(&[
+        "-i",
+        "result.xlsx",
+        "-o",
+        "result.xlsx",
+        "-e",
+        &WRITE.replace("21", "30"),
+    ]);
+    let fixed = fs::read(f.path().join("result.xlsx")).unwrap();
+    f.fails(
+        &["-s", &open, "--close"],
+        "changed after this session read it",
+    );
+    assert_eq!(f.ok(&["-s", &open, "-e", READ]), "42");
+    assert_eq!(fs::read(f.path().join("result.xlsx")).unwrap(), fixed);
+    // Ending every session (how a run ends) keeps the newer file and still ends this one.
+    let output = f.run(&["--close-all"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not saved, kept the newer file"));
+    assert_eq!(fs::read(f.path().join("result.xlsx")).unwrap(), fixed);
+    f.fails(&["-s", &open], "unavailable");
+}
+
+#[test]
+fn choosing_the_changed_file_again_saves_over_it() {
+    let f = Fixture::new();
+    f.ok(&["-e", WRITE, "-o", "result.xlsx"]);
+    let id = f.ok(&["-s", "-i", "result.xlsx"]);
+    f.ok(&[
+        "-i",
+        "result.xlsx",
+        "-o",
+        "result.xlsx",
+        "-e",
+        &WRITE.replace("21", "30"),
+    ]);
+    f.ok(&["-s", &id, "-e", &WRITE.replace("21", "40")]);
+    f.ok(&["-s", &id, "-o", "result.xlsx", "--close"]);
+    assert_eq!(f.value("result.xlsx", "B1"), CellValue::number(80.0));
+}
+
+#[test]
+fn session_output_created_by_another_writer_is_kept() {
+    let f = Fixture::new();
+    let id = f.ok(&["-s", "-o", "result.xlsx", "-e", WRITE]);
+    f.ok(&["-o", "result.xlsx", "-e", &WRITE.replace("21", "30")]);
+    f.fails(&["-s", &id, "--close"], "Session remains open.");
+    f.ok(&["-s", &id, "--close", "--discard"]);
+    assert_eq!(f.value("result.xlsx", "B1"), CellValue::number(60.0));
+}
+
+#[test]
 fn failed_session_script_keeps_worker_available() {
     let f = Fixture::new();
     let id = f.session();

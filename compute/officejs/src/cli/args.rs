@@ -11,7 +11,8 @@ pub const HELP: &str = "Usage: mog [OPTIONS]
   -s, --session [ID]        Start a background session, or use an existing one
                            Keep workbook changes in memory until closed
       --close              Save and end the session selected with -s ID
-      --close-all          Save and end all sessions for this user
+      --close-all          Save and end all sessions for this user; a file changed
+                           since its session read it is kept, not overwritten
       --discard            End without saving (with --close or --close-all)
   -h, --help               Show this help
 ";

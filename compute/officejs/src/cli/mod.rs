@@ -1,7 +1,11 @@
 mod args;
 mod session;
 
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fmt, fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
+};
 
 use compute_api::Workbook;
 use serde::{Deserialize, Serialize};
@@ -34,6 +38,7 @@ pub fn run() -> Result<()> {
         recalculate: args.recalculate,
         output: args.output.map(absolute).transpose()?,
         close: args.close || args.close_all,
+        close_all: args.close_all,
         discard: args.discard,
     };
     if args.close_all {
@@ -89,14 +94,48 @@ struct Request {
     recalculate: bool,
     output: Option<PathBuf>,
     close: bool,
+    /// Ending every session at once (`--close-all`): a session whose file changed on disk ends
+    /// without saving instead of staying open, so the newer file is kept.
+    #[serde(default)]
+    close_all: bool,
     discard: bool,
 }
 
 struct State {
     workbook: Workbook,
     output: Option<PathBuf>,
+    /// What `output` held when this workbook last read it (at load, or when `-o` chose it).
+    seen: Seen,
     directory: PathBuf,
 }
+
+/// A file's length and a hash of its bytes, or `None` when there is no file to read (saving there
+/// then reports its own error): enough to tell that another writer replaced it.
+type Seen = Option<(u64, u64)>;
+
+fn seen(path: &Path) -> Seen {
+    let bytes = fs::read(path).ok()?;
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some((bytes.len() as u64, hasher.finish()))
+}
+
+/// The output file changed after this workbook read it, so saving would replace newer work: for
+/// example a fix saved there by a one-shot `mog` run while this session was still open.
+#[derive(Debug)]
+struct ChangedOnDisk(PathBuf);
+
+impl fmt::Display for ChangedOnDisk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} changed after this session read it; saving would replace that newer file",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for ChangedOnDisk {}
 
 impl State {
     fn load(config: &Config) -> Result<Self> {
@@ -104,6 +143,13 @@ impl State {
         if let Some(path) = config.request.output.as_ref().or(config.input.as_ref()) {
             validate_output(path)?;
         }
+        let output = config
+            .request
+            .output
+            .clone()
+            .or_else(|| config.input.clone());
+        // Read before the workbook, so a write in between counts as a change.
+        let before = output.as_deref().and_then(seen);
         let workbook = if let Some(path) = &config.input {
             Workbook::from_xlsx_path(path.to_str().ok_or("input path must be UTF-8")?)
                 .map_err(|e| format!("failed to read {}: {e}", path.display()))?
@@ -114,11 +160,8 @@ impl State {
         stage.complete();
         Ok(Self {
             workbook,
-            output: config
-                .request
-                .output
-                .clone()
-                .or_else(|| config.input.clone()),
+            output,
+            seen: before,
             directory: config.directory.clone(),
         })
     }
@@ -145,6 +188,8 @@ impl State {
             stage.complete();
         }
         if let Some(path) = &request.output {
+            // Choosing a path with -o means saving over what it holds now.
+            self.seen = seen(path);
             self.output = Some(path.clone());
         }
         Ok(output)
@@ -153,6 +198,9 @@ impl State {
     fn save(&self) -> Result<Option<String>> {
         let stage = Stage::start("save_workbook");
         let (path, publication) = if let Some(path) = &self.output {
+            if seen(path) != self.seen {
+                return Err(Box::new(ChangedOnDisk(path.clone())));
+            }
             // Follow an existing symlink just as loading the input does.
             let path = if path.exists() {
                 fs::canonicalize(path)?

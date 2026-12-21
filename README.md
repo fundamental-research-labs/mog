@@ -128,8 +128,14 @@ mog -s "$ID" --close                       # save and end the session
 | --- | --- |
 | Save to another path and end | `mog -s ID --close -o result.xlsx` |
 | End without saving | `mog -s ID --close --discard` |
-| Save and end every session | `mog --close-all` |
+| Save and end every session (keeping files changed since a session read them) | `mog --close-all` |
 | End every session without saving | `mog --close-all --discard` |
+
+A session never saves over a file that changed after it read it, such as a fix
+saved by a one-shot run while the session was open. `--close` then reports the
+change and leaves the session open: end it with `--close --discard` to keep the
+newer file, or name a path with `-o` to save there (naming the same path replaces
+the newer file). `--close-all` ends such a session without saving and warns.
 
 A session writes no workbook file until closed. Its default output is the input
 path, or an available `workbook*.xlsx` in the directory where it started. `-o`

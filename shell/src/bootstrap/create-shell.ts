@@ -294,12 +294,13 @@ export async function createShell(
       projectService,
       store,
     });
-    // Restore last project on startup
-    // This runs BEFORE React mounts, ensuring sidebar shows immediately
-    try {
-      await projectService.restoreLastProject();
-    } catch (err) {
-      console.warn('[Shell] Failed to restore last project:', err);
+    // Only the desktop project service has access to the Tauri recent-project list.
+    if (platform.name === 'desktop') {
+      try {
+        await projectService.restoreLastProject();
+      } catch (err) {
+        console.warn('[Shell] Failed to restore last project:', err);
+      }
     }
   }
 

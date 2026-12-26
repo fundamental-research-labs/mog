@@ -15,6 +15,7 @@
 import type { BridgeTransport } from '@rust-bridge/client';
 import { createBytesTupleNormalizingTransport } from './bytes-tuple';
 import { createCaseNormalizingTransport } from './case-normalize';
+import { adaptWasmTransport } from './engine-v1-compat';
 import { isTauri } from './detection';
 import { createTauriTransport } from './tauri-transport';
 import { createTimeInjectingTransport } from './time-injection';
@@ -52,5 +53,5 @@ export async function createTransport(config?: TransportConfig): Promise<BridgeT
   // Apply snake_case → camelCase at the boundary so WASM results match NAPI's
   // shape. Without this, every consumer had to add per-site `?? snake_case`
   // fallbacks for any Rust struct lacking #[serde(rename_all = "camelCase")].
-  return createCaseNormalizingTransport(computeTimed);
+  return adaptWasmTransport(createCaseNormalizingTransport(computeTimed), getWasmModule()!);
 }

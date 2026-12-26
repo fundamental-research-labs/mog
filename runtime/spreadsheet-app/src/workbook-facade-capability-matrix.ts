@@ -8735,6 +8735,10 @@ export const WORKBOOK_FACADE_CAPABILITY_MATRIX = {
       decision: 'allow',
       capability: 'workbook:read',
     },
+    patchBorders: {
+      decision: 'allow',
+      capability: 'workbook:write',
+    },
     set: {
       decision: 'allow',
       capability: 'workbook:write',

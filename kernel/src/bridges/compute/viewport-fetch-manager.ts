@@ -1,19 +1,9 @@
 /**
- * ViewportFetchManager — Owns the viewport movement pipeline.
+ * ViewportFetchManager — fetches the engine's binary projection for each pane.
  *
- * This class manages fetching fresh viewport data from Rust when the user
- * moves the viewport window (scroll, resize, sheet switch). It is NEVER
- * triggered by mutations — the mutation pipeline produces complete sync
- * patches independently via `ViewportCoordinatorRegistry.applyMultiViewportPatches()`.
- *
- * The two pipelines write to the same per-viewport buffers but are
- * architecturally independent:
- *
- *   MUTATION PIPELINE (Rust-owned)        VIEWPORT MOVEMENT PIPELINE (TS-owned)
- *   ─────────────────────────────         ─────────────────────────────────────
- *   Trigger: any data mutation            Trigger: scroll, resize, sheet switch
- *   Path:    mutateCore() → patches       Path:    refresh() → IPC fetch
- *   Guarantee: COMPLETE (sync)            Guarantee: EVENTUALLY CONSISTENT (async)
+ * Scrolling reuses prefetched cells. A mutation invalidates the prefetch cache
+ * and forces a fresh read before the kernel publishes the edit. Both paths use
+ * the same sequence token so an older read cannot overwrite a newer projection.
  *
  * Buffer ownership: The ViewportCoordinator is the sole owner of each viewport's
  * BinaryViewportBuffer. This class never stores or caches coordinator references —
@@ -42,29 +32,16 @@ import {
   canSkipRefetch,
   boundsEqual,
   computePrefetchBounds,
-  getPrefetchConfigForViewport,
   isWithinPrefetch,
   normalizeViewportBounds,
 } from '../wire/viewport-prefetch';
 
-// ---------------------------------------------------------------------------
-// Viewport delta helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Check whether two prefetch rectangles overlap.
- * Used to determine if a delta request can reduce transfer size.
- */
-function hasOverlap(a: PrefetchBounds, b: PrefetchBounds): boolean {
-  return (
-    a.startRow < b.endRow && a.endRow > b.startRow && a.startCol < b.endCol && a.endCol > b.startCol
-  );
-}
-
-// Horizontal wheel bursts in the free viewport need column runway, but should
-// not materially expand the off-axis row fetch during dense movement.
-const HORIZONTAL_FREE_SCROLL_OVERSCAN_ROWS = 32;
-const HORIZONTAL_FREE_SCROLL_OVERSCAN_COLS = 64;
+// WASM projects the entire window on the UI thread after each edit. The old
+// native budget of 1,000 extra rows per side made a single edit read hundreds
+// of thousands of slots. Keep about one screen of runway on the moving axis.
+const ROW_RUNWAY = 48;
+const COL_RUNWAY = 24;
+const CROSS_AXIS_RUNWAY = 8;
 
 function isHorizontalOnlyMovement(
   current: PrefetchBounds,
@@ -83,13 +60,18 @@ function prefetchConfigForMovement(
   visibleBounds: PrefetchBounds,
   lastVisibleBounds: PrefetchBounds | null,
 ): PrefetchConfig {
-  if (scrollBehavior === 'free' && isHorizontalOnlyMovement(visibleBounds, lastVisibleBounds)) {
-    return {
-      overscanRows: HORIZONTAL_FREE_SCROLL_OVERSCAN_ROWS,
-      overscanCols: HORIZONTAL_FREE_SCROLL_OVERSCAN_COLS,
-    };
+  switch (scrollBehavior) {
+    case 'none':
+      return { overscanRows: 0, overscanCols: 0 };
+    case 'vertical-only':
+      return { overscanRows: ROW_RUNWAY, overscanCols: 0 };
+    case 'horizontal-only':
+      return { overscanRows: 0, overscanCols: COL_RUNWAY };
+    case 'free':
+      return isHorizontalOnlyMovement(visibleBounds, lastVisibleBounds)
+        ? { overscanRows: CROSS_AXIS_RUNWAY, overscanCols: COL_RUNWAY }
+        : { overscanRows: ROW_RUNWAY, overscanCols: CROSS_AXIS_RUNWAY };
   }
-  return getPrefetchConfigForViewport(scrollBehavior);
 }
 
 function toRefreshBounds(bounds: PrefetchBounds): ViewportRefreshDetails['visibleBounds'] {
@@ -133,12 +115,6 @@ function buildViewportRefreshDetails(input: {
 // ViewportFetchManager class
 // ---------------------------------------------------------------------------
 
-/**
- * Owns the viewport movement pipeline (scroll, resize, sheet switch).
- * Never triggered by mutations. The mutation pipeline writes to the same
- * buffers via `ViewportCoordinatorRegistry.applyMultiViewportPatches()`, but the
- * two systems are independent.
- */
 export class ViewportFetchManager {
   // --- State (moved from ComputeCore) ---
 
@@ -204,8 +180,7 @@ export class ViewportFetchManager {
   }
 
   /**
-   * Upsert the Rust-side viewport registration for the exact TS coordinator
-   * that will receive mutation patches.
+   * Keep the engine's viewport registry in sync with the kernel's panes.
    *
    * `compute_update_viewport_bounds` is intentionally not used here: Rust
    * treats updates for unknown viewport IDs as no-ops. A refresh is the first
@@ -283,16 +258,19 @@ export class ViewportFetchManager {
   private resolveForceRefreshTarget(coordinator: ViewportCoordinator): {
     sheetId: string;
     fetchBounds: PrefetchBounds;
-    visibleBounds: PrefetchBounds | null;
   } | null {
     const bufferBounds = coordinator.base.getBounds();
     const visibleWindow = coordinator.base.getVisibleWindow();
 
-    if (bufferBounds && coordinator.base.hasBuffer()) {
+    if (
+      bufferBounds &&
+      coordinator.base.hasBuffer() &&
+      (!visibleWindow ||
+        isWithinPrefetch(this.stripSheetId(visibleWindow), this.stripSheetId(bufferBounds)))
+    ) {
       return {
         sheetId: bufferBounds.sheetId,
         fetchBounds: this.stripSheetId(bufferBounds),
-        visibleBounds: visibleWindow ? this.stripSheetId(visibleWindow) : null,
       };
     }
 
@@ -310,8 +288,41 @@ export class ViewportFetchManager {
     return {
       sheetId: visibleWindow.sheetId,
       fetchBounds: computePrefetchBounds(visibleBounds, sheetDims, prefetchConfig),
-      visibleBounds,
     };
+  }
+
+  /**
+   * Fetch a complete bounded window. The legacy delta merge discards pixel
+   * positions, icons and data bars, and its base is shared between all panes
+   * on a sheet. A full read preserves geometry even with frozen panes.
+   */
+  private async fetchWindow(
+    coordinator: ViewportCoordinator,
+    sheetId: string,
+    bounds: PrefetchBounds,
+    fetchSeq: number,
+  ): Promise<'cancelled' | 'superseded' | 'committed'> {
+    const { viewportId } = coordinator;
+    const current = () =>
+      this.perViewportFetchSeq.get(viewportId) === fetchSeq &&
+      this.coordinatorRegistry.get(viewportId) === coordinator;
+    await this.syncViewportRegistration(viewportId, sheetId, bounds);
+    if (!current()) return 'cancelled';
+
+    const fetchEpoch = coordinator.startFetch();
+    // Rust uses exclusive end bounds. A one-row frozen pane must read one row.
+    const buffer = await this.transport.call<Uint8Array>('compute_get_viewport_binary', {
+      docId: this.docId,
+      sheetId,
+      startRow: bounds.startRow,
+      startCol: bounds.startCol,
+      endRow: bounds.endRow + 1,
+      endCol: bounds.endCol + 1,
+      showFormulas: this.getShowFormulasForSheet(sheetId),
+    });
+    if (!current()) return 'superseded';
+    coordinator.commitFetch(buffer, fetchEpoch);
+    return 'committed';
   }
 
   private async forceRefreshCoordinator(coordinator: ViewportCoordinator): Promise<void> {
@@ -322,33 +333,18 @@ export class ViewportFetchManager {
     this.perViewportFetchSeq.set(coordinator.viewportId, fetchSeq);
 
     const { sheetId, fetchBounds } = target;
-    await this.syncViewportRegistration(coordinator.viewportId, sheetId, fetchBounds);
-    if (this.perViewportFetchSeq.get(coordinator.viewportId) !== fetchSeq) {
-      return;
+    // A concurrent move may supersede this request. It must fetch fresh
+    // cells even when the new position was inside the pre-edit buffer.
+    const state = this.perViewportState.get(coordinator.viewportId);
+    if (state) {
+      state.prefetchBounds = null;
+      state.lastVisibleBounds = null;
     }
-
-    const fetchEpoch = coordinator.startFetch();
-    const buffer: Uint8Array = await this.transport.call<Uint8Array>(
-      'compute_get_viewport_binary',
-      {
-        docId: this.docId,
-        sheetId,
-        startRow: fetchBounds.startRow,
-        startCol: fetchBounds.startCol,
-        endRow: fetchBounds.endRow + 1,
-        endCol: fetchBounds.endCol + 1,
-        showFormulas: this.getShowFormulasForSheet(sheetId),
-      },
-    );
-    if (this.perViewportFetchSeq.get(coordinator.viewportId) !== fetchSeq) {
-      return;
-    }
-    coordinator.commitFetch(buffer, fetchEpoch);
-    this.markForceRefreshedViewportFresh(coordinator);
-
-    const vpState = this.perViewportState.get(coordinator.viewportId);
-    if (vpState && target.visibleBounds) {
-      vpState.lastVisibleBounds = target.visibleBounds;
+    if (
+      (await this.fetchWindow(coordinator, sheetId, fetchBounds, fetchSeq)) === 'committed' &&
+      this.perViewportFetchSeq.get(coordinator.viewportId) === fetchSeq
+    ) {
+      this.markForceRefreshedViewportFresh(coordinator);
     }
   }
 
@@ -473,26 +469,15 @@ export class ViewportFetchManager {
     const sheetDims = { maxRow: 1048576, maxCol: 16384 };
     const prefetch = computePrefetchBounds(visibleBounds, sheetDims, prefetchConfig);
 
-    // Delta path: if we have an existing buffer with overlap, request only the new strip
-    const canDelta =
-      vpState.prefetchBounds &&
-      coordinator.hasBuffer() &&
-      hasOverlap(prefetch, vpState.prefetchBounds);
-
-    // Sync the actual TS viewport ID to Rust BEFORE fetching data. Mutation
-    // patches are generated by Rust against registered viewport IDs and routed
-    // by TS to coordinators with the same IDs, so these names must match.
-    // Must be awaited: Tauri IPC commands are concurrent, so fire-and-forget
-    // would race with the mutation that triggers the patch.
-    await this.syncViewportRegistration(viewportId, sheetId, prefetch);
-    if (this.perViewportFetchSeq.get(viewportId) !== fetchSeq) {
+    const outcome = await this.fetchWindow(coordinator, sheetId, prefetch, fetchSeq);
+    if (outcome !== 'committed' || this.perViewportFetchSeq.get(viewportId) !== fetchSeq) {
       return buildViewportRefreshDetails({
         viewportId,
         sheetId,
         visibleBounds,
         prefetchBounds: prefetch,
         scrollBehavior,
-        fetched: false,
+        fetched: outcome !== 'cancelled',
         cacheHit: false,
         delta: false,
         projectionChanged:
@@ -500,102 +485,6 @@ export class ViewportFetchManager {
         superseded: true,
         reason: 'superseded',
       });
-    }
-
-    // Capture fetch epoch BEFORE the async IPC call.
-    // The coordinator uses this to determine which overlay entries to retain
-    // (those with epoch > fetchEpoch were written during the fetch round-trip).
-    const fetchEpoch = coordinator.startFetch();
-
-    // Convert inclusive prefetch end bounds to exclusive end bounds for Rust.
-    // TypeScript CellRange uses inclusive endRow/endCol (endRow=0 means row 0 is
-    // included), but Rust's get_viewport_binary iterates `for row in start..end`
-    // (exclusive end). For frozen viewports where startRow == endRow, passing the
-    // inclusive endRow as-is gives Rust rows = 0 — an empty buffer.
-    const rustEndRow = prefetch.endRow + 1;
-    const rustEndCol = prefetch.endCol + 1;
-    let committedDelta = false;
-
-    if (canDelta) {
-      const deltaBuffer: Uint8Array = await this.transport.call<Uint8Array>(
-        'compute_get_viewport_binary_delta',
-        {
-          docId: this.docId,
-          sheetId,
-          startRow: prefetch.startRow,
-          startCol: prefetch.startCol,
-          endRow: rustEndRow,
-          endCol: rustEndCol,
-          showFormulas: this.getShowFormulasForSheet(sheetId),
-        },
-      );
-
-      // Coordinator's epoch-based overlay filtering handles consistency —
-      // mutations that arrived during the fetch have epoch > fetchEpoch
-      // and will be retained and re-applied during commit.
-      const isDelta = deltaBuffer.length >= 31 && (deltaBuffer[30] & 0x01) !== 0;
-      if (this.perViewportFetchSeq.get(viewportId) !== fetchSeq) {
-        return buildViewportRefreshDetails({
-          viewportId,
-          sheetId,
-          visibleBounds,
-          prefetchBounds: prefetch,
-          scrollBehavior,
-          fetched: true,
-          cacheHit: false,
-          delta: isDelta,
-          projectionChanged:
-            !previousPrefetchBounds || !boundsEqual(previousPrefetchBounds, prefetch),
-          superseded: true,
-          reason: 'superseded',
-        });
-      }
-      if (isDelta) {
-        coordinator.commitDelta(
-          deltaBuffer,
-          prefetch.startRow,
-          prefetch.startCol,
-          rustEndRow,
-          rustEndCol,
-          fetchEpoch,
-        );
-        committedDelta = true;
-      } else {
-        coordinator.commitFetch(deltaBuffer, fetchEpoch);
-      }
-    } else {
-      const buffer: Uint8Array = await this.transport.call<Uint8Array>(
-        'compute_get_viewport_binary',
-        {
-          docId: this.docId,
-          sheetId,
-          startRow: prefetch.startRow,
-          startCol: prefetch.startCol,
-          endRow: rustEndRow,
-          endCol: rustEndCol,
-          showFormulas: this.getShowFormulasForSheet(sheetId),
-        },
-      );
-
-      // Coordinator's epoch-based overlay filtering handles consistency —
-      // no stale check or retry needed.
-      if (this.perViewportFetchSeq.get(viewportId) !== fetchSeq) {
-        return buildViewportRefreshDetails({
-          viewportId,
-          sheetId,
-          visibleBounds,
-          prefetchBounds: prefetch,
-          scrollBehavior,
-          fetched: true,
-          cacheHit: false,
-          delta: false,
-          projectionChanged:
-            !previousPrefetchBounds || !boundsEqual(previousPrefetchBounds, prefetch),
-          superseded: true,
-          reason: 'superseded',
-        });
-      }
-      coordinator.commitFetch(buffer, fetchEpoch);
     }
 
     vpState.prefetchBounds = prefetch;
@@ -613,10 +502,10 @@ export class ViewportFetchManager {
       scrollBehavior,
       fetched: true,
       cacheHit: false,
-      delta: committedDelta,
+      delta: false,
       projectionChanged: !previousPrefetchBounds || !boundsEqual(previousPrefetchBounds, prefetch),
       superseded: false,
-      reason: committedDelta ? 'deltaFetch' : 'fullFetch',
+      reason: 'fullFetch',
     });
   }
 

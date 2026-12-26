@@ -56,8 +56,15 @@ export CARGO_TARGET_DIR="$(cd ../.. && pwd)/target-wasm"
 
 # Profile precedence: CLI flag > MOG_WASM_PROFILE env > default.
 PROFILE="${MOG_WASM_PROFILE:-release}"
+MANIFEST=Cargo.toml
+LOCK_FILE=../../Cargo.lock
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --engine-v1)
+      MANIFEST=../../dev/engine-v1/Cargo.toml
+      LOCK_FILE=../../dev/engine-v1/Cargo.lock
+      shift
+      ;;
     --profile)
       PROFILE="$2"
       shift 2
@@ -137,7 +144,7 @@ EOF
 # wasm-bindgen CLI must match exactly or it fails with an opaque schema-version
 # error after spending time compiling the Rust crate.
 required_wasm_bindgen_version() {
-  local lock_file="../../Cargo.lock"
+  local lock_file="$LOCK_FILE"
   if [[ ! -f "$lock_file" ]]; then
     return
   fi
@@ -228,6 +235,11 @@ run_preserving_tracked_outputs() {
   return "$status"
 }
 
+if [[ "$MANIFEST" != Cargo.toml && "$PROFILE" != dev ]]; then
+  echo "The 1.0 preview supports only --profile dev." >&2
+  exit 1
+fi
+
 case "$PROFILE" in
   dev)
     echo "Building @mog-sdk/wasm (--profile dev → cargo profile.wasm-dev)..."
@@ -254,7 +266,7 @@ case "$PROFILE" in
     # Direct cargo invocation — see header note about wasm-pack 0.13.1's
     # `--profile` bug. The `wasm-dev` cargo profile is defined in the
     # workspace Cargo.toml.
-    cargo build --lib --target wasm32-unknown-unknown --profile wasm-dev
+    cargo build --manifest-path "$MANIFEST" --lib --target wasm32-unknown-unknown --profile wasm-dev --locked
 
     RAW_WASM="$CARGO_TARGET_DIR/wasm32-unknown-unknown/wasm-dev/compute_core_wasm.wasm"
 

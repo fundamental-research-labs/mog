@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="../public/favicon.svg" />
+    <title>Mog 1.0 · Workbook preview</title>
+  </head>
+  <body>
+    <header id="workbook-bar">
+      <strong>Mog <span>1.0</span></strong>
+      <span id="filename">Local workbook</span>
+      <span id="status" role="status">Starting engine…</span>
+      <input hidden id="file" type="file" accept=".xlsx" />
+      <button id="open" disabled>Open .xlsx</button>
+      <button id="save" disabled>Save a copy</button>
+    </header>
+    <main id="book"></main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

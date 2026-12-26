@@ -5,6 +5,9 @@ import type { CellRange, SheetId } from '@mog-sdk/contracts/core';
 import type { CellCoord } from '@mog-sdk/contracts/rendering';
 import { cellRangeToA1, parseA1, parseA1Range, toA1 } from '@mog/spreadsheet-utils/a1';
 
+import { waitFor } from 'xstate';
+import type { EditorActor } from '../../systems/grid-editing/machines/grid-editor-machine';
+import { waitForActiveClipboardPaste } from '../../systems/grid-editing/coordination/pending-clipboard-paste';
 import { selectionSelectors } from '../../selectors';
 import type {
   SpreadsheetEmbedActiveSheetSnapshot,
@@ -29,6 +32,7 @@ type EmbedCoordinator = {
     access: {
       actors: {
         selection: SelectionActor;
+        editor: EditorActor;
       };
       commands: {
         editor: {
@@ -170,7 +174,20 @@ export function createSpreadsheetEmbedAppBridge({
       coordinator.grid.startEditing(cell, getActiveSheetId(), input.value);
     },
     commitEdit: async () => {
+      // Sending COMMIT starts validation. XLSX export must wait for the
+      // subsequent async engine write, including a commit triggered by blur.
+      await waitForActiveClipboardPaste();
+      const editor = coordinator.grid.access.actors.editor;
+      if (editor.getSnapshot().matches('inactive')) return;
       coordinator.grid.access.commands.editor.commit('none');
+      const settled = await waitFor(
+        editor,
+        (state) => !state.matches('validating') && !state.matches('committing'),
+        { timeout: 30000 },
+      );
+      if (!settled.matches('inactive')) {
+        throw new Error('Finish or correct the current edit before continuing.');
+      }
     },
     cancelEdit: async () => {
       coordinator.grid.access.commands.editor.cancel();

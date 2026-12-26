@@ -229,6 +229,7 @@ const WRITE_PREFIXES = [
   'hide',
   'insert',
   'move',
+  'patch',
   'refresh',
   'remove',
   'rename',

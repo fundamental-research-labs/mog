@@ -46,8 +46,6 @@ import {
 
 import { ViewportFetchManager } from './viewport-fetch-manager';
 import { computeInitLayoutMetrics } from './runtime-layout';
-import { refreshViewportForCfSiblings } from './cf-sibling-refresh';
-import { refreshViewportsAfterHistoryReplay } from './history-replay-refresh';
 import {
   admitPublicMutation as admitPublicMutationForCore,
   observeMutationAdmission,
@@ -77,8 +75,6 @@ import type {
 } from './compute-wire-types';
 
 import type {
-  CellChange,
-  CfChange,
   MutationResult,
   RecalcResult,
   RecalcValidationAnnotation,
@@ -87,6 +83,18 @@ import type {
   SyncApplyMutationMetadataWire,
   UndoState,
 } from './compute-types.gen';
+
+/** Session and view-state writes that never change what a cell looks like. */
+const OPERATIONS_WITHOUT_REPAINT: ReadonlySet<string> = new Set([
+  'compute_begin_undo_group',
+  'compute_end_undo_group',
+  'compute_flush_undo_capture',
+  'compute_register_viewport',
+  'compute_reset_sheet_viewports',
+  'compute_set_scroll_position',
+  'compute_unregister_viewport',
+  'compute_update_viewport_bounds',
+]);
 
 const SYNC_APPLY_ADMISSION_LEDGER_LIMIT = 1024;
 
@@ -300,18 +308,6 @@ export class ComputeCore {
   private _activeCellData: TypedActiveCellData | null = null;
   private cellMetadataCache: CellMetadataCache | null = null;
   private rangeMetadataCache: RangeMetadataCache | null = null;
-
-  // ---------------------------------------------------------------------------
-  // CF Sibling Refresh Cache
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Tracks which sheets have CF rules defined.
-   * Reserved for future optimization — currently unused because the
-   * refreshViewportForCfSiblings method unconditionally refreshes.
-   * Keyed by sheetId string (UUID). Value: true = sheet has ≥1 CF rule.
-   */
-  private readonly sheetsWithCfRules = new Map<string, boolean>();
 
   // ---------------------------------------------------------------------------
   // Constructor
@@ -854,23 +850,9 @@ export class ComputeCore {
   // ===========================================================================
 
   /**
-   * Unified mutation pipeline — ALL write methods MUST go through this.
-   *
-   * 1. Awaits the backend call (which returns [viewportPatchesBinary, MutationResult])
-   * 2. Applies multi-viewport binary patches directly (zero conversion)
-   * 3. Increments viewport generation counter
-   * 4. Delegates domain event emission to MutationResultHandler
-   *
-   * @param promise - Backend call returning [Uint8Array, MutationResult]
-   * @returns The MutationResult for the caller
-   */
-
-  /**
-   * Core mutation pipeline shared by forward mutations and undo/redo.
-   * Applies viewport patches, increments generation counter, delegates to
-   * MutationResultHandler, and handles validation annotations.
-   *
-   * Does NOT call notifyForwardMutation() — callers decide whether to notify.
+   * Apply a forward mutation or history replay. Update the viewport buffers
+   * before publishing domain events. Only forward writes notify the undo
+   * service, via mutate().
    */
   async mutateCore(
     promise: Promise<MutationTuple>,
@@ -909,41 +891,14 @@ export class ComputeCore {
       return result;
     }
 
-    // Apply viewport patches (zero conversion — Rust-produced binary applied directly)
-    // Format preservation is handled in the Rust layer: produce_viewport_patches
-    // now enriches format_idx from the effective format for value-only mutations.
+    // The native transport may still include legacy binary patches.
     if (viewportPatchesBinary.byteLength > 2) {
       this.coordinatorRegistry.applyMultiViewportPatches(viewportPatchesBinary);
     }
 
-    // Table styles are resolved into viewport cell formats. Table mutations
-    // can affect every cell in the table even when Rust does not emit per-cell
-    // viewport patches (notably undo/redo of table creation), so refresh the
-    // affected sheet buffers before table events make the renderer repaint.
-    if (result.tableChanges?.length && this.fetchManager) {
-      const sheetIds = new Set(result.tableChanges.map((change) => change.sheetId));
-      await Promise.all(
-        Array.from(sheetIds).map((sheetId) =>
-          this.fetchManager!.forceRefreshSheetViewports(sheetId),
-        ),
-      );
-    }
-
-    // Pivot deletion clears the materialized output cells in Rust, but that
-    // clear is not represented as binary mutation patches. Re-read affected
-    // sheet buffers before pivot:deleted subscribers repaint from stale cells.
-    if (result.pivotChanges?.some((change) => change.kind === 'Removed') && this.fetchManager) {
-      const sheetIds = new Set(
-        result.pivotChanges
-          .filter((change) => change.kind === 'Removed')
-          .map((change) => change.sheetId),
-      );
-      await Promise.all(
-        Array.from(sheetIds).map((sheetId) =>
-          this.fetchManager!.forceRefreshSheetViewports(sheetId),
-        ),
-      );
-    }
+    // The 1.0 engine reports what changed but no longer renders patches for it,
+    // so re-read the visible cells before any subscriber repaints from them.
+    await this.repaintAfterMutation(operation, source);
 
     // Delegate state updates + event emission to handler
     this.mutationHandler?.applyAndNotify(result, source, directEdits);
@@ -951,38 +906,6 @@ export class ComputeCore {
     // Handle validation annotations from recalc (not covered by MutationResultHandler)
     if (result.recalc) {
       this.applyValidationAnnotations(result.recalc);
-    }
-
-    // CF sibling refresh: binary patches only cover changedCells, but CF rules
-    // like Duplicate-Values or Top-N can change the visual CF state of peer
-    // cells that weren't recalculated. Rust refreshes its CF cache during
-    // produce_viewport_patches — we just need to re-read the viewport to pick
-    // up those corrected colors for the sibling cells.
-    if (result.recalc?.changedCells?.length) {
-      await this.refreshViewportForCfSiblings(result.recalc.changedCells, result.cfChanges);
-    }
-
-    // Geometry refresh: when row heights, column widths, or row/column
-    // visibility change, the wire-format position arrays in each viewport
-    // buffer become stale (their values were computed at the last fetch from
-    // Rust's LayoutIndex). The `dimensions-patched` event updates the
-    // in-buffer dimension index for explicit size changes, but positions
-    // remain frozen until a fresh fetch. Visibility changes have the same
-    // geometry effect (hidden rows/cols collapse to 0) and do not carry
-    // dimensionChanges, so they need the same full-buffer refresh. Force-refresh
-    // all viewports so coordinators commit fresh buffers — fetch-committed then
-    // drives a VPI rebuild with up-to-date positions and hidden-state flags.
-    //
-    // Architecturally this keeps Rust as the single source of truth for
-    // positions: the renderer never recomputes them from per-row dimension
-    // queries (the old quadratic pre-roll loop in viewport-wiring.ts).
-    const isHistoryReplay = operation === 'compute_undo' || operation === 'compute_redo';
-    if (
-      (result.dimensionChanges?.length || result.visibilityChanges?.length) &&
-      this.fetchManager &&
-      !isHistoryReplay
-    ) {
-      await this.fetchManager.forceRefreshAllViewports();
     }
 
     const showFormulaChanges = result.settingsChanges?.filter(isShowFormulasChange) ?? [];
@@ -994,29 +917,28 @@ export class ComputeCore {
       );
     }
 
-    // No spill-teardown force-refresh trigger.
-    //
-    // Earlier the scheduler pre-set the spill anchor to #SPILL! before recalc
-    // and the value-equality check then suppressed the anchor's CellChange,
-    // leaving the anchor invisible to the wire patches. TS compensated by
-    // detecting `value === undefined` teardown projection cells and force-
-    // refreshing the viewport — a workaround that wiped the overlay and
-    // required re-applying the mutation.
-    //
-    // The Rust scheduler now lets recalc compute the anchor's transition
-    // naturally (see `compute/core/src/scheduler/spill.rs::invalidate_projection_at`),
-    // so the anchor's CellChange always lands in the binary mutation patches
-    // and no client-side force-refresh is needed.
-
-    // Drain Yrs update buffer immediately — every mutation (forward, undo,
-    // redo, syncApply) can produce Yrs updates.  Draining here eliminates
-    // the need for a polling loop and ensures subscribers see updates
-    // synchronously with the mutation that caused them.
+    // The local WASM transport reports no pending shared-document updates.
     if (this.afterMutationHook) {
       await this.afterMutationHook();
     }
 
     return result;
+  }
+
+  /**
+   * Re-read every registered viewport after an edit.
+   *
+   * Covers everything the old patches and their follow-up refreshes did: cell
+   * values, formats, table styles, conditional formats on neighbouring cells,
+   * spills, pivots, row/column geometry, undo and redo. Cost depends on the size
+   * of the visible area, not of the sheet.
+   */
+  private async repaintAfterMutation(operation: string, source: MutationSource): Promise<void> {
+    if (OPERATIONS_WITHOUT_REPAINT.has(operation)) return;
+    // mutatePublicUiState uses a system source only for selected-sheet IDs
+    // and custom UI settings. Avoid a full fetch on each selection change.
+    if (source === 'system' && operation === 'compute_patch_workbook_settings') return;
+    await this.fetchManager?.forceRefreshAllViewports();
   }
 
   /**
@@ -1207,35 +1129,6 @@ export class ComputeCore {
     await this.fetchManager?.forceRefreshAllViewports();
   }
 
-  /**
-   * After a cell mutation, re-read the viewport for any sheet that has CF rules
-   * so that CF "sibling" cells — cells whose CF display changed because a peer
-   * cell's value changed (e.g. Duplicate-Values partner, displaced Top-N entry)
-   * — pick up the correct colors from Rust's already-refreshed CF cache.
-   *
-   * The binary mutation patches only cover `changedCells`; sibling cells are
-   * not patched. Rust's CF cache IS correct at this point (refreshed inside
-   * `produce_viewport_patches_for_recalc`), so a full viewport re-read yields
-   * the right colors for all cells.
-   *
-   * Performance: we check per-sheet whether CF rules exist (cached lazily,
-   * invalidated on CF rule changes) so that the extra force-refresh is skipped
-   * for the common case of sheets without conditional formatting.
-   */
-  private async refreshViewportForCfSiblings(
-    changedCells: CellChange[],
-    cfChanges: CfChange[] | undefined,
-  ): Promise<void> {
-    await refreshViewportForCfSiblings({
-      transport: this.transport,
-      docId: this.docId,
-      fetchManager: this.fetchManager,
-      sheetsWithCfRules: this.sheetsWithCfRules,
-      changedCells,
-      cfChanges,
-    });
-  }
-
   // ===========================================================================
   // Structural Change Helper
   // ===========================================================================
@@ -1254,9 +1147,8 @@ export class ComputeCore {
     change: StructureChange,
     options?: MutationAdmissionOptions,
   ): Promise<MutationResult> {
-    let result: MutationResult;
     try {
-      result = await this.mutatePublic(
+      return await this.mutatePublic(
         'compute_structure_change',
         () => {
           // Mark old prefetch state stale after admission but before Rust shifts
@@ -1280,13 +1172,6 @@ export class ComputeCore {
       await this.fetchManager!.forceRefreshAllViewports();
       throw error;
     }
-
-    // Rust confirmed the structural mutation. Force-refresh all viewports so
-    // coordinators commit fresh buffers and emit 'fetch-committed', which
-    // triggers VPI rebuilds in the renderer. Without this, the VPI has stale
-    // dimension data after row/column inserts/deletes (Bug #29).
-    await this.fetchManager!.forceRefreshAllViewports();
-    return result;
   }
 
   // ===========================================================================
@@ -1715,24 +1600,20 @@ export class ComputeCore {
 
   async undo(): Promise<MutationResult> {
     await this.admitPublicMutation('compute_undo', { awaitMaterialization: false });
-    const result = await this.mutateCore(
+    return this.mutateCore(
       this.transport.call<MutationTuple>('compute_undo', { docId: this.docId }),
       undefined,
       'compute_undo',
     );
-    await refreshViewportsAfterHistoryReplay(this.fetchManager, result);
-    return result;
   }
 
   async redo(): Promise<MutationResult> {
     await this.admitPublicMutation('compute_redo', { awaitMaterialization: false });
-    const result = await this.mutateCore(
+    return this.mutateCore(
       this.transport.call<MutationTuple>('compute_redo', { docId: this.docId }),
       undefined,
       'compute_redo',
     );
-    await refreshViewportsAfterHistoryReplay(this.fetchManager, result);
-    return result;
   }
 
   async canUndo(): Promise<boolean> {

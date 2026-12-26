@@ -1,0 +1,95 @@
+# Browser build of the Mog engine. A separate workspace on purpose: the CLI's
+# workspace, lockfile and release profile at the repository root are unaffected.
+[workspace]
+resolver = "2"
+members = ["bridge-wasm"]
+
+[workspace.package]
+edition = "2024"
+authors = ["Mog Contributors"]
+license = "Apache-2.0"
+repository = "https://github.com/fundamental-research-labs/mog"
+
+[workspace.dependencies]
+tracing = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+debug = false
+strip = true
+
+[profile.wasm-dev]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+opt-level = 2
+
+[package]
+name = "compute-core-wasm"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Core compute engine — extracted from the pinned revision by build.sh
+compute-core = { path = "../../target-wasm/engine-v1/compute/core" }
+# Ergonomic Rust API facade (re-exported for downstream consumers)
+compute-api = { path = "../../target-wasm/engine-v1/compute/api" }
+formula-types = { path = "../../target-wasm/engine-v1/compute/core/crates/types/formula-types" }
+cell-types = { path = "../../target-wasm/engine-v1/compute/core/crates/types/cell-types" }
+value-types = { path = "../../target-wasm/engine-v1/compute/core/crates/types/value-types" }
+snapshot-types = { path = "../../target-wasm/engine-v1/compute/core/crates/types/snapshot-types" }
+compute-parser = { path = "../../target-wasm/engine-v1/compute/core/crates/compute-parser" }
+compute-formats = { path = "../../target-wasm/engine-v1/compute/core/crates/compute-formats" }
+compute-charts = { path = "../../target-wasm/engine-v1/compute/core/crates/compute-charts" }
+compute-stats = { path = "../../target-wasm/engine-v1/compute/core/crates/compute-stats" }
+compute-table = { path = "../../target-wasm/engine-v1/compute/core/crates/compute-table" }
+compute-cf = { path = "../../target-wasm/engine-v1/compute/core/crates/compute-cf" }
+compute-schema = { path = "../../target-wasm/engine-v1/compute/core/crates/compute-schema" }
+
+# XLSX parser API (merged into single WASM module)
+xlsx-api = { path = "../../target-wasm/engine-v1/file-io/xlsx-api" }
+
+# Bridge code generation
+bridge-wasm = { path = "bridge-wasm" }
+bridge-types = { path = "../../target-wasm/engine-v1/infra/rust-bridge/bridge-types" }
+
+# WASM bindings
+# Pinned as a set: the wasm-bindgen CLI must match this version exactly
+wasm-bindgen = "=0.2.122"
+
+# Struct serialization across the JS/WASM boundary (JsValue <-> Rust structs)
+serde-wasm-bindgen = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# JavaScript interop
+js-sys = "=0.3.99"
+web-sys = { version = "=0.3.99", features = ["console"] }
+
+# Date/time (for dynamic filter resolution)
+# wasmbind: makes Utc::now() use js_sys::Date instead of SystemTime::now() (which panics on WASM)
+chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
+
+# Better panic messages in WASM (routes panic info to console.error)
+console_error_panic_hook = "0.1"
+
+# Tracing → browser console (routes tracing spans to console.log/warn/error).
+# The WASM subscriber deliberately disables formatter timestamps in lib.rs:
+# browser devtools provide event time, and `SystemTime::now()` is unsupported
+# on wasm32-unknown-unknown.
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+tracing-web = "0.1"
+
+# Random source and clock for wasm32: turned on here so the engine's own
+# manifests stay native-only.
+uuid = { version = "1", default-features = false, features = ["std", "v4", "js"] }
+getrandom = { version = "0.2", features = ["js"] }

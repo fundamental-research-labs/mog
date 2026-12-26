@@ -7,7 +7,7 @@
  * (a) refresh() calls compute_get_viewport_binary and applies the result
  * (b) stale responses are retried (not silently discarded)
  * (c) invalidateAllPrefetch() clears bounds and forces next refresh to fetch
- * (d) mutations never trigger viewport fetches (enforced by architecture)
+ * (d) mutations invalidate prefetch while their forced reads are pending
  */
 
 // Polyfill window for devtools reporting in BinaryViewportBuffer
@@ -181,9 +181,30 @@ describe('ViewportFetchManager', () => {
       expect(registerCall).toBeDefined();
       const [, args] = registerCall!;
       expect(args.startRow).toBe(0);
-      expect(args.endRow).toBe(82);
-      expect(args.startCol).toBe(26);
-      expect(args.endCol).toBe(180);
+      expect(args.endRow).toBe(58);
+      expect(args.startCol).toBe(66);
+      expect(args.endCol).toBe(140);
+    });
+
+    it('preserves the complete projection when scrolling across overlapping windows with frozen panes', async () => {
+      const transport = makeMockTransport();
+      const { manager } = createManager(transport);
+      await manager.refresh('main', 'sheet-1', bounds);
+      await manager.refresh('frozen-rows', 'sheet-1', { ...bounds, endRow: 1 }, 'horizontal-only');
+      transport.call.mockClear();
+      for (const startRow of [55, 110]) {
+        const result = await manager.refresh('main', 'sheet-1', {
+          ...bounds,
+          startRow,
+          endRow: startRow + 50,
+        });
+        expect(result.reason).toBe('fullFetch');
+        expect(result.delta).toBe(false);
+      }
+      expect(transport.call).not.toHaveBeenCalledWith(
+        'compute_get_viewport_binary_delta',
+        expect.anything(),
+      );
     });
 
     it('mirrors visible-window updates without fetching', async () => {
@@ -427,12 +448,12 @@ describe('ViewportFetchManager', () => {
         endCol: 20,
       });
 
-      expect(manager.getBuffer('main')!.getBounds()!.startRow).toBe(4000);
+      expect(manager.getBuffer('main')!.getBounds()!.startRow).toBe(4952);
 
       resolveOldFetch!(makeBuffer(0, 0, 100, 40));
       await oldRefresh;
 
-      expect(manager.getBuffer('main')!.getBounds()!.startRow).toBe(4000);
+      expect(manager.getBuffer('main')!.getBounds()!.startRow).toBe(4952);
     });
   });
 
@@ -534,6 +555,36 @@ describe('ViewportFetchManager', () => {
       // Both coordinators should have emitted fetch-committed
       expect(events).toContain('main:fetch-committed');
       expect(events).toContain('frozen:fetch-committed');
+    });
+
+    it('refetches instead of reusing pre-edit cells if scrolling supersedes a mutation read', async () => {
+      const transport = makeMockTransport();
+      const { manager } = createManager(transport);
+      await manager.refresh('main', 'sheet-1', bounds);
+      transport.call.mockClear();
+      const pending = manager.forceRefreshAllViewports();
+      const move = await manager.refresh('main', 'sheet-1', { ...bounds, startRow: 1 });
+      await pending;
+      expect(move.fetched).toBe(true);
+      expect(move.cacheHit).toBe(false);
+      expect(transport.call).toHaveBeenCalledWith('compute_get_viewport_binary', expect.anything());
+    });
+
+    it('uses the latest visible window if an edit interrupts a jump beyond the old buffer', async () => {
+      const transport = makeMockTransport();
+      const { manager } = createManager(transport);
+      await manager.refresh('main', 'sheet-1', bounds);
+      transport.call.mockClear();
+      const jump = manager.refresh('main', 'sheet-1', { ...bounds, startRow: 5000, endRow: 5050 });
+      await manager.forceRefreshAllViewports();
+      expect((await jump).superseded).toBe(true);
+      expect(transport.call).toHaveBeenCalledWith(
+        'compute_get_viewport_binary',
+        expect.objectContaining({
+          startRow: 4952,
+          endRow: 5099,
+        }),
+      );
     });
 
     it('restores per-viewport metadata after invalidation', async () => {

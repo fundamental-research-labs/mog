@@ -1,0 +1,13 @@
+# Reuse the browser generator but resolve its types from the same engine as the bindings.
+[package]
+name = "bridge-wasm"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lib]
+path = "../../../infra/rust-bridge/bridge-wasm/src/lib.rs"
+
+[dependencies]
+bridge-wasm-macros = { path = "../../../infra/rust-bridge/bridge-wasm/macros" }
+bridge-types = { path = "../../../target-wasm/engine-v1/infra/rust-bridge/bridge-types" }

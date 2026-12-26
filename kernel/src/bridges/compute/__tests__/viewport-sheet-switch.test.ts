@@ -527,6 +527,30 @@ describe('refreshViewportForRegion — sheet-scoped viewport IDs', () => {
     expect(refreshOrder).toBeLessThan(emitOrder);
   });
 
+  it('refreshes once per batch, including formula dependents on other sheets, and skips scroll writes', async () => {
+    const transport = makeMockTransport();
+    const core = createStartedCore(transport);
+    await core.refreshViewportForRegion('main:sheet-1', sheetId('sheet-1'), bounds);
+    await core.refreshViewportForRegion('main:sheet-2', sheetId('sheet-2'), bounds);
+    transport.call.mockClear();
+    const edit = { recalc: makeRecalcResult() } as MutationResult;
+    await core.mutateCore(
+      Promise.resolve([new Uint8Array(), edit]),
+      undefined,
+      'compute_set_scroll_position',
+    );
+    expect(transport.call).not.toHaveBeenCalled();
+    await core.mutateCore(
+      Promise.resolve([new Uint8Array(), edit]),
+      undefined,
+      'compute_batch_set_cells_by_position',
+    );
+    const fetches = transport.call.mock.calls.filter(
+      ([command]) => command === 'compute_get_viewport_binary',
+    );
+    expect(fetches.map(([, args]) => args.sheetId)).toEqual(['sheet-1', 'sheet-2']);
+  });
+
   it('undo refreshes affected sheet viewports for cell-only history replay', async () => {
     const initialBuffer = buildTestViewportBuffer({
       rows: 100,
@@ -637,7 +661,7 @@ describe('refreshViewportForRegion — sheet-scoped viewport IDs', () => {
     expect(redoAccessor?.displayText).toBe('after redo');
   });
 
-  it('undo skips full viewport refresh for property-only history replay', async () => {
+  it('undo reloads formats for property-only history replay without binary patches', async () => {
     const initialBuffer = buildTestViewportBuffer({
       rows: 100,
       cols: 40,
@@ -678,10 +702,7 @@ describe('refreshViewportForRegion — sheet-scoped viewport IDs', () => {
     await core.undo();
 
     expect(transport.call).toHaveBeenCalledWith('compute_undo', { docId: 'test-doc' });
-    expect(transport.call).not.toHaveBeenCalledWith(
-      'compute_get_viewport_binary',
-      expect.anything(),
-    );
+    expect(transport.call).toHaveBeenCalledWith('compute_get_viewport_binary', expect.anything());
   });
 
   it('undo refreshes registered viewports for table history replay', async () => {

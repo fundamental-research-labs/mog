@@ -1,5 +1,6 @@
 import type { BridgeTransport } from '@rust-bridge/client';
 import { createCaseNormalizingTransport } from './case-normalize';
+import { adaptWasmTransport } from './engine-v1-compat';
 import { createTimeInjectingTransport } from './time-injection';
 import type { TransportConfig } from './types';
 import { getWasmModule, loadWasmModule } from './wasm-loader.host';
@@ -20,5 +21,5 @@ export async function createTransport(config?: TransportConfig): Promise<BridgeT
     () => getWasmModule()!,
     getUserTimezone,
   );
-  return createCaseNormalizingTransport(computeTimed);
+  return adaptWasmTransport(createCaseNormalizingTransport(computeTimed), getWasmModule()!);
 }

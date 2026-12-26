@@ -3,6 +3,8 @@ import type { WorkbookInternal } from '@mog-sdk/contracts/api';
 import type { SelectionState } from '@mog-sdk/contracts/actors/selection';
 import { sheetId as toSheetId } from '@mog-sdk/contracts/core';
 
+import { createActor } from 'xstate';
+import { editorMachine } from '../../../systems/grid-editing/machines/grid-editor-machine';
 import { createSpreadsheetEmbedAppBridge } from '../create-spreadsheet-embed-app-bridge';
 
 function createSelectionState(): SelectionState {
@@ -52,6 +54,7 @@ describe('createSpreadsheetEmbedAppBridge', () => {
           startEditing: jest.fn(),
           access: {
             actors: {
+              editor: createActor(editorMachine),
               selection: {
                 getSnapshot: () => state,
                 send: selectionSend,

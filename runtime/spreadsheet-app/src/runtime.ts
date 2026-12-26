@@ -83,6 +83,7 @@ type ShellRuntimeAssetConfig = ShellBootstrapConfig & {
 };
 
 type RuntimeWorkbookRecord = WorkbookRecord & {
+  editorBridge?: RegisteredSpreadsheetAppBridge;
   readonly appKernel: IAppKernelAPI;
   readonly displayName: string;
   readonly documentVersioning: SpreadsheetRuntimeDocumentVersioningReadiness;
@@ -1159,6 +1160,7 @@ class SpreadsheetRuntimeController
       );
     };
 
+    record.editorBridge = bridge;
     const unsubscribeSelection = bridge.onSelectionChange(emitSelection);
     const unsubscribeActiveSheet = bridge.onActiveSheetChange(emitActiveSheet);
     const cleanup = () => {
@@ -1166,6 +1168,7 @@ class SpreadsheetRuntimeController
       unsubscribeActiveSheet();
       if (record.unsubscribeAppBridge === cleanup) {
         record.unsubscribeAppBridge = undefined;
+        record.editorBridge = undefined;
       }
     };
     record.unsubscribeAppBridge = cleanup;
@@ -1309,6 +1312,8 @@ class SpreadsheetRuntimeController
     actor?: SpreadsheetActorRef | SpreadsheetActorSession,
   ): Promise<SpreadsheetSaveRequest> {
     await this.authorize(actor, record, 'workbook:export', 'requestSave');
+    // Both the ribbon and host shortcut must serialize the last edit.
+    await record.editorBridge?.commitEdit();
     const bytes = await this.exportXlsxForRecord(record, actor);
     const dirtyEpoch = record.dirtyEpoch ?? record.epoch;
     const request: SpreadsheetSaveRequest = {

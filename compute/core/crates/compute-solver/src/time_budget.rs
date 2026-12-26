@@ -4,7 +4,8 @@
 //! durations for solver budgets; semantic wall time, IDs, entropy, and host
 //! runtime facts must come from caller-owned contracts.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[derive(Clone, Copy, Debug)]
 pub struct BudgetInstant(Instant);

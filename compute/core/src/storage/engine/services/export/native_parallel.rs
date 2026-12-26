@@ -5,14 +5,17 @@
 //! than Rayon's default workers provide. The caller's stack size (including the
 //! compute API actor's stack) does not apply to parallel iterator workers.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
 
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use value_types::ComputeError;
 
 /// Reuse one pool across workbooks without changing a host application's global
 /// Rayon pool. Every sheet projection, including nested parallel work, inherits
 /// the same OOXML stack budget.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn install<T: Send>(operation: impl FnOnce() -> T + Send) -> Result<T, ComputeError> {
     static POOL: OnceLock<Result<ThreadPool, String>> = OnceLock::new();
     let pool = POOL.get_or_init(|| {
@@ -28,4 +31,11 @@ pub(super) fn install<T: Send>(operation: impl FnOnce() -> T + Send) -> Result<T
             message: message.clone(),
         }),
     }
+}
+
+/// wasm32 cannot spawn workers, so the export runs on the calling thread.
+/// Its stack budget is the module's linker-configured stack.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn install<T: Send>(operation: impl FnOnce() -> T + Send) -> Result<T, ComputeError> {
+    Ok(operation())
 }

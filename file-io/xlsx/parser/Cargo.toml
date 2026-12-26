@@ -46,6 +46,9 @@ path = "tests/corpus_tests.rs"
 required-features = ["slow-tests"]
 
 [dependencies]
+# Clock access: re-exports std::time on native, uses the browser clock on wasm32
+web-time = "1.1"
+
 # XML derive macros for declarative XML <-> Rust struct mapping
 xml-derive = { path = "xml-derive" }
 

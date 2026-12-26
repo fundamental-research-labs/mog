@@ -427,6 +427,7 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "value-types",
+ "web-time",
  "workbook-types",
  "xlsx-api",
  "xlsx-parser",
@@ -590,6 +591,7 @@ dependencies = [
  "rand 0.8.6",
  "rand_chacha 0.3.1",
  "serde",
+ "web-time",
 ]
 
 [[package]]
@@ -2401,6 +2403,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-time"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "wide"
 version = "0.7.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2598,6 +2610,7 @@ dependencies = [
  "tracing",
  "unicase",
  "value-types",
+ "web-time",
  "xlsx-test-contracts",
  "xml-derive",
 ]

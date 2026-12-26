@@ -57,7 +57,7 @@
 
 pub(crate) fn now_us() -> f64 {
     {
-        use std::time::{SystemTime, UNIX_EPOCH};
+        use web_time::{SystemTime, UNIX_EPOCH};
 
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

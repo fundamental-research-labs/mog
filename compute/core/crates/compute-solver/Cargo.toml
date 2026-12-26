@@ -9,6 +9,9 @@ repository.workspace = true
 description = "Domain-agnostic numerical optimization: Nelder-Mead, BFGS, L-BFGS-B, Differential Evolution"
 
 [dependencies]
+# Clock access: re-exports std::time on native, uses the browser clock on wasm32
+web-time = "1.1"
+
 rand = { version = "0.8", default-features = false, features = ["std_rng"] }
 rand_chacha = "0.3"
 serde = { version = "1", features = ["derive"], optional = true }

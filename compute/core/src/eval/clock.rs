@@ -121,8 +121,8 @@ pub fn get_current_serial_timestamp() -> f64 {
         return injected;
     }
 
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let millis = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     chrono::DateTime::from_timestamp_millis(millis)

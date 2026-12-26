@@ -33,6 +33,9 @@ perf-tests = []
 audit-tests = []
 
 [dependencies]
+# Clock access: re-exports std::time on native, uses the browser clock on wasm32
+web-time = "1.1"
+
 # Domain-level shared types
 domain-types = { path = "../../domain-types" }
 

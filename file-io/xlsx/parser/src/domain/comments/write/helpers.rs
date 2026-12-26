@@ -75,7 +75,7 @@ pub(super) fn current_timestamp() -> String {
 
 fn standalone_unix_millis() -> u64 {
     {
-        use std::time::{SystemTime, UNIX_EPOCH};
+        use web_time::{SystemTime, UNIX_EPOCH};
 
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -86,7 +86,7 @@ fn standalone_unix_millis() -> u64 {
 
 fn standalone_unix_nanos() -> u128 {
     {
-        use std::time::{SystemTime, UNIX_EPOCH};
+        use web_time::{SystemTime, UNIX_EPOCH};
 
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

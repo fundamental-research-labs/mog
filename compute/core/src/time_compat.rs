@@ -4,7 +4,8 @@
 //! elapsed-time budgets and profiling; semantic wall time must be supplied by
 //! callers through explicit APIs.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ElapsedInstant(Instant);

@@ -1,7 +1,8 @@
 //! Actor dispatch layer — serializes access to the `!Send + !Sync` engine.
 //!
-//! The engine lives on a dedicated thread. Commands are sent via a channel,
-//! and replies come back on bounded(1) oneshots.
+//! On native targets the engine lives on a dedicated thread. Commands are sent
+//! via a channel, and replies come back on bounded(1) oneshots. On wasm32 the
+//! engine is called directly on the current thread.
 //!
 //! ## Closure-based dispatch
 //!
@@ -11,6 +12,7 @@
 
 use crate::error::ComputeApiError;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod actor {
     use super::*;
     use compute_core::storage::engine::ComputeEngine;
@@ -99,7 +101,51 @@ mod actor {
     }
 }
 
+/// Direct dispatch for wasm32, which cannot spawn the engine thread. Calls run
+/// synchronously on the caller's thread through `Rc<RefCell<_>>`.
+#[cfg(target_arch = "wasm32")]
+mod direct {
+    use super::*;
+    use compute_core::storage::engine::ComputeEngine;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Handle to an engine owned by the current thread.
+    #[derive(Clone)]
+    pub struct Dispatch {
+        engine: Rc<RefCell<ComputeEngine>>,
+    }
+
+    impl Dispatch {
+        /// Wrap an engine for direct single-threaded access.
+        pub fn spawn(engine: ComputeEngine) -> Result<Self, ComputeApiError> {
+            Ok(Dispatch {
+                engine: Rc::new(RefCell::new(engine)),
+            })
+        }
+
+        /// Execute a closure with mutable engine access.
+        pub fn call_engine<T: 'static>(
+            &self,
+            f: impl FnOnce(&mut ComputeEngine) -> T,
+        ) -> Result<T, ComputeApiError> {
+            Ok(f(&mut self.engine.borrow_mut()))
+        }
+
+        /// Execute a closure with shared engine access.
+        pub fn query_engine<T: 'static>(
+            &self,
+            f: impl FnOnce(&ComputeEngine) -> T,
+        ) -> Result<T, ComputeApiError> {
+            Ok(f(&self.engine.borrow()))
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub use actor::Dispatch;
+#[cfg(target_arch = "wasm32")]
+pub use direct::Dispatch;
 
 impl Dispatch {
     /// Spawn the engine on its thread and return a handle.

@@ -35,5 +35,20 @@ export default defineConfig({
     },
   },
   server: { host: '127.0.0.1', fs: { allow: [source('.')] }, hmr: false },
-  build: { target: 'es2022', chunkSizeWarningLimit: 15000, reportCompressedSize: false },
+  build: {
+    target: 'es2022',
+    chunkSizeWarningLimit: 15000,
+    reportCompressedSize: false,
+    // A page that is copied into another app is a few files with fixed names.
+    ...(page === 'frame' && {
+      assetsInlineLimit: 0,
+      rollupOptions: {
+        output: {
+          inlineDynamicImports: true,
+          entryFileNames: 'assets/frame.js',
+          assetFileNames: 'assets/[name][extname]',
+        },
+      },
+    }),
+  },
 });

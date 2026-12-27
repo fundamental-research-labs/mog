@@ -11,8 +11,10 @@
 mod borders;
 mod comments;
 mod conditional;
+#[cfg(feature = "cli")]
 mod diagnostics;
 mod dispatch;
+mod embed;
 mod error;
 mod format;
 mod freeze;
@@ -24,6 +26,7 @@ mod range_content;
 mod range_navigation;
 mod range_ops;
 mod range_queries;
+#[cfg(feature = "cli")]
 mod runtime;
 mod sort_filter;
 mod table_collections;
@@ -32,5 +35,7 @@ mod tables;
 mod validation;
 mod worksheets;
 
+pub use embed::{OFFICE_JS, OfficeHost};
 pub use error::OfficeJsError;
+#[cfg(feature = "cli")]
 pub use runtime::{ScriptOutput, run_office_js, run_office_js_with_workbook};

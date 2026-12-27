@@ -51,6 +51,13 @@ impl ComputeService {
         Self { dispatch }
     }
 
+    /// The workbook this service holds, for callers of the Rust API. It shares the engine.
+    pub fn workbook(&self) -> crate::Workbook {
+        crate::Workbook {
+            dispatch: self.dispatch.clone(),
+        }
+    }
+
     /// Access the underlying dispatch handle.
     pub fn dispatch(&self) -> &Dispatch {
         &self.dispatch

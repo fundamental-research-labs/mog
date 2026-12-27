@@ -116,6 +116,14 @@ mod direct {
         engine: Rc<RefCell<ComputeEngine>>,
     }
 
+    // SAFETY: this build has no threads (wasm32-unknown-unknown without atomics), so a handle can
+    // never be reached from a second one. Native handles are `Send + Sync`, and code shared by both
+    // targets (the Office.js host) relies on it.
+    #[cfg(not(target_feature = "atomics"))]
+    unsafe impl Send for Dispatch {}
+    #[cfg(not(target_feature = "atomics"))]
+    unsafe impl Sync for Dispatch {}
+
     impl Dispatch {
         /// Wrap an engine for direct single-threaded access.
         pub fn spawn(engine: ComputeEngine) -> Result<Self, ComputeApiError> {

@@ -8,9 +8,16 @@ license.workspace = true
 repository.workspace = true
 description = "Native spreadsheet CLI with an embedded Office.js Excel API"
 
+[features]
+default = ["cli"]
+# The binary and its embedded JavaScript engine. Without it the crate is only the
+# host side of Office.js, for a browser that runs the scripts itself.
+cli = ["dep:rquickjs", "dep:tokio", "dep:tempfile"]
+
 [[bin]]
 name = "mog"
 path = "src/main.rs"
+required-features = ["cli"]
 
 [dependencies]
 compute-api = { path = "../api" }
@@ -18,12 +25,12 @@ xlsx-api = { path = "../../file-io/xlsx-api" }
 domain-types = { path = "../../domain-types" }
 value-types = { path = "../core/crates/types/value-types" }
 regex = "1"
-rquickjs = { version = "0.12.2", features = ["futures"] }
-tokio = { version = "1", features = ["rt"] }
+rquickjs = { version = "0.12.2", features = ["futures"], optional = true }
+tokio = { version = "1", features = ["rt"], optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tempfile = "3"
+tempfile = { version = "3", optional = true }
 uuid = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

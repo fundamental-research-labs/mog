@@ -228,6 +228,16 @@ class RuntimeWorkbookSession implements SpreadsheetWorkbookSession {
     return this.controller.exportXlsxForRecord(this.record, actor);
   }
 
+  applyDirect<T>(run: (documentId: string) => Promise<T>): Promise<T> {
+    this.controller.assertRuntimeOpen('applyDirect');
+    assertRecordUsable(this.record, 'applyDirect');
+    return (
+      this.record.workbook as SpreadsheetAppWorkbook & {
+        applyDirect<R>(run: (documentId: string) => Promise<R>): Promise<R>;
+      }
+    ).applyDirect(run);
+  }
+
   requestSave(
     actor?: SpreadsheetActorRef | SpreadsheetActorSession,
   ): Promise<SpreadsheetSaveResult> {

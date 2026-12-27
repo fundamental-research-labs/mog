@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-engine=f34580336d042736ab748fb81ce457414cb126e7
+engine=cbd9f19c042ea7716b08a7f9756ffc551b4c4254
 if ! git cat-file -e "$engine^{commit}" 2>/dev/null; then
   git fetch --no-tags origin "$engine"
 fi
@@ -19,5 +19,5 @@ elif [[ "$(cat "$src/.revision")" != "$engine" ]]; then
 fi
 
 # Use the same bindgen version check and trap-recovery hook as the original UI.
-bash compute/wasm/build.sh --profile dev --engine-v1
+bash compute/wasm/build.sh --profile "${MOG_WASM_PROFILE:-dev}" --engine-v1
 echo "Built browser module from $engine"

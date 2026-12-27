@@ -3,6 +3,8 @@ import path from 'node:path';
 import { defineConfig } from 'vite';
 import svgr from 'vite-plugin-svgr';
 
+// `MOG_PAGE=frame` builds the page another app embeds (`frame/`) instead of the preview.
+const page = process.env.MOG_PAGE ?? 'preview';
 const source = (file: string) => path.resolve(__dirname, '../..', file);
 
 const wasm = source('compute/wasm/npm/compute_core_wasm.js');
@@ -12,7 +14,9 @@ if (!readFileSync(wasm, 'utf8').includes('export function compute_settle_for_sto
 }
 
 export default defineConfig({
-  root: path.join(__dirname, 'preview'),
+  // The page that embeds the frame decides where its files are.
+  base: page === 'frame' ? './' : '/',
+  root: path.join(__dirname, page),
   publicDir: false,
   plugins: [svgr()],
   esbuild: { jsx: 'automatic' },

@@ -657,6 +657,11 @@ export interface SpreadsheetWorkbookSession {
   resolveActor(actor: SpreadsheetActorRef): Promise<SpreadsheetActorSession>;
   getWorkbook(): SpreadsheetWorkbookFacade;
   exportXlsx(actor?: SpreadsheetActorRef | SpreadsheetActorSession): Promise<Uint8Array>;
+  /**
+   * Run a script against this workbook's engine, such as Office.js, as one edit and one undo
+   * step. `run` gets the engine's document id. A script that throws changes nothing.
+   */
+  applyDirect<T>(run: (documentId: string) => Promise<T>): Promise<T>;
   requestSave(
     actor?: SpreadsheetActorRef | SpreadsheetActorSession,
   ): Promise<SpreadsheetSaveResult>;

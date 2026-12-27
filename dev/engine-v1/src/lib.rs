@@ -114,3 +114,51 @@ bridge_wasm::generate!(
     compute_core::__bridge_descriptor_VersioningBridge_versioning,
     xlsx_api::__bridge_descriptor_XlsxParser_0,
 );
+
+// ---------------------------------------------------------------------------
+// Office.js on an open document
+// ---------------------------------------------------------------------------
+
+std::thread_local! {
+    static OFFICE: std::cell::RefCell<std::collections::HashMap<u32, mog::OfficeHost>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static NEXT_OFFICE: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+}
+
+/// The scripts that make `Excel.run`, in the order they are evaluated.
+#[wasm_bindgen]
+pub fn office_scripts() -> Vec<String> {
+    mog::OFFICE_JS.iter().map(|script| script.to_string()).collect()
+}
+
+/// Start an Office.js session on the document the app has open. It shares that document's
+/// engine, so what a script writes is what the grid shows once it re-reads the cells.
+#[wasm_bindgen]
+pub fn office_open(doc_id: &str) -> Result<u32, JsError> {
+    let workbook = __REGISTRY_COMPUTESERVICE.with(|open| {
+        open.borrow()
+            .get(doc_id)
+            .map(ComputeService::workbook)
+            .ok_or_else(|| JsError::new(&format!("instance not found: {doc_id}")))
+    })?;
+    let id = NEXT_OFFICE.replace(NEXT_OFFICE.get() + 1);
+    OFFICE.with(|sessions| sessions.borrow_mut().insert(id, mog::OfficeHost::new(workbook)));
+    Ok(id)
+}
+
+/// Run one `context.sync()` batch.
+#[wasm_bindgen]
+pub fn office_apply(session: u32, operations: &str) -> Result<String, JsError> {
+    OFFICE.with(|sessions| {
+        sessions
+            .borrow()
+            .get(&session)
+            .map(|host| host.apply(operations))
+            .ok_or_else(|| JsError::new("This Office.js session is closed."))
+    })
+}
+
+#[wasm_bindgen]
+pub fn office_close(session: u32) {
+    OFFICE.with(|sessions| sessions.borrow_mut().remove(&session));
+}

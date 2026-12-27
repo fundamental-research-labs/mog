@@ -257,6 +257,19 @@ export abstract class WorkbookImplOperations extends WorkbookImplFoundation {
     return this.runUndoGroup('workbook.batch', fn, label);
   }
 
+  /** Run a script against the engine itself, as one undo step (`ComputeCore.applyDirect`). */
+  async applyDirect<T>(run: (docId: string) => Promise<T>): Promise<T> {
+    this._ensureNotDisposed();
+    this._ensureWritable('workbook.applyDirect');
+    try {
+      return await this.ctx.computeBridge.applyDirect(run);
+    } finally {
+      // Sheets may have been added, renamed or removed.
+      this._worksheetInstances.clear();
+      await this.refreshSheetMetadata();
+    }
+  }
+
   // ===========================================================================
   // Orchestration: Checkpoints
   // ===========================================================================

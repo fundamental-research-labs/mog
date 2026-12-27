@@ -54,6 +54,9 @@ compute-table = { path = "../../target-wasm/engine-v1/compute/core/crates/comput
 compute-cf = { path = "../../target-wasm/engine-v1/compute/core/crates/compute-cf" }
 compute-schema = { path = "../../target-wasm/engine-v1/compute/core/crates/compute-schema" }
 
+# Office.js, without the CLI and its own JavaScript engine: the page runs the scripts
+mog = { path = "../../target-wasm/engine-v1/compute/officejs", default-features = false }
+
 # XLSX parser API (merged into single WASM module)
 xlsx-api = { path = "../../target-wasm/engine-v1/file-io/xlsx-api" }
 

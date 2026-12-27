@@ -1,0 +1,23 @@
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+#book {
+  position: relative;
+  height: 100%;
+}
+
+/*
+ * People color a sheet for white paper: black headings, blue inputs. Dark turns the whole page over,
+ * so what they colored keeps its hue and trades its lightness, and nothing goes missing.
+ */
+html[data-theme='dark'] {
+  background: #1a1a1a;
+}
+html[data-theme='dark'] body {
+  background: #fff;
+  filter: invert(0.9) hue-rotate(180deg);
+}

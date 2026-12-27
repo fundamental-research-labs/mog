@@ -1646,6 +1646,44 @@ export class ComputeCore {
     }
   }
 
+  /**
+   * Run something that writes to this document's engine without the kernel, such as an Office.js
+   * script, and publish what it changed as one edit and one undo step. If it throws, everything
+   * it wrote is taken back and nothing is published.
+   *
+   * Its writes return no `MutationResult`, so the one step they made is replayed: redo reports
+   * everything the step changed, and goes through the same pipeline as any edit.
+   */
+  async applyDirect<T>(run: (docId: string) => Promise<T>): Promise<T> {
+    await this.admitPublicMutation('compute_apply_direct');
+    const { docId, transport } = this;
+    const depth = async () =>
+      (await transport.call<UndoState>('compute_get_undo_state', { docId })).undoDepth;
+    const before = await depth();
+    let value: T | undefined;
+    let failure: { cause: unknown } | undefined;
+    await transport.call<void>('compute_begin_undo_group', { docId });
+    try {
+      value = await run(docId);
+    } catch (cause) {
+      failure = { cause };
+    } finally {
+      await transport.call<void>('compute_end_undo_group', { docId });
+    }
+    if ((await depth()) > before) {
+      await transport.call<MutationTuple>('compute_undo', { docId });
+      if (failure) await transport.call<void>('compute_clear_redo', { docId });
+      else
+        await this.mutate(
+          transport.call<MutationTuple>('compute_redo', { docId }),
+          undefined,
+          'compute_redo',
+        );
+    }
+    if (failure) throw failure.cause;
+    return value as T;
+  }
+
   // ===========================================================================
   // Sync Protocol (Used by RustDocument for persistence)
   // ===========================================================================

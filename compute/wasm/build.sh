@@ -236,8 +236,9 @@ run_preserving_tracked_outputs() {
 }
 
 if [[ "$MANIFEST" != Cargo.toml && "$PROFILE" != dev ]]; then
-  echo "The 1.0 preview supports only --profile dev." >&2
-  exit 1
+  # Everything after compiling is the dev path's; only the cargo profile and wasm-opt differ.
+  ENGINE_V1_RELEASE=1
+  PROFILE=dev
 fi
 
 case "$PROFILE" in
@@ -266,9 +267,11 @@ case "$PROFILE" in
     # Direct cargo invocation — see header note about wasm-pack 0.13.1's
     # `--profile` bug. The `wasm-dev` cargo profile is defined in the
     # workspace Cargo.toml.
-    cargo build --manifest-path "$MANIFEST" --lib --target wasm32-unknown-unknown --profile wasm-dev --locked
+    CARGO_PROFILE=wasm-dev
+    [[ -n "${ENGINE_V1_RELEASE:-}" ]] && CARGO_PROFILE=release
+    cargo build --manifest-path "$MANIFEST" --lib --target wasm32-unknown-unknown --profile "$CARGO_PROFILE" ${MOG_WASM_LOCKED---locked}
 
-    RAW_WASM="$CARGO_TARGET_DIR/wasm32-unknown-unknown/wasm-dev/compute_core_wasm.wasm"
+    RAW_WASM="$CARGO_TARGET_DIR/wasm32-unknown-unknown/$CARGO_PROFILE/compute_core_wasm.wasm"
 
     # wasm-bindgen-cli generates its own package.json in the output dir, which
     # would clobber the tracked npm/package.json (@mog-sdk/wasm).
@@ -280,7 +283,12 @@ case "$PROFILE" in
 
     RAW_SIZE=$(wc -c < "$WASM_FILE" | tr -d ' ')
     echo "  WASM size: $(( RAW_SIZE / 1024 / 1024 ))MB ($RAW_SIZE bytes)"
-    echo "  Skipping wasm-opt and Brotli (dev profile)."
+    if [[ -n "${ENGINE_V1_RELEASE:-}" ]]; then
+      wasm-opt -O2 --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue "$WASM_FILE" -o "$WASM_FILE"
+      echo "  Optimized: $(wc -c < "$WASM_FILE" | tr -d ' ') bytes"
+    else
+      echo "  Skipping wasm-opt and Brotli (dev profile)."
+    fi
     patch_wasm_bindgen_reset
     ;;
   release)

@@ -1042,6 +1042,11 @@ export class ComputeBridge extends GeneratedBridgeBase {
     return { recalc: { changedCells: [] } } as unknown as MutationResult;
   }
 
+  /** See `ComputeCore.applyDirect`. */
+  applyDirect<T>(run: (docId: string) => Promise<T>): Promise<T> {
+    return this.core.applyDirect(run);
+  }
+
   undoState(): Promise<UndoState> {
     return this.core.getUndoState();
   }

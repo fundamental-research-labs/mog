@@ -744,6 +744,7 @@ function SpreadsheetContent(): React.JSX.Element {
   const showRibbon = useFeatureMode('ribbon');
   const formulaBarGated = useFeatureGate('capabilities', 'formulaBar');
   const showSheetTabs = useFeatureGate('capabilities', 'sheetTabs');
+  const statusBarGated = useFeatureGate('capabilities', 'statusBar');
   // Chrome-symmetry: feature gate AND user-toggle must agree before we
   // mount these chrome panels. Hidden state is observable as the panel
   // root (data-testid="panel-<id>") being detached from the DOM.
@@ -752,7 +753,7 @@ function SpreadsheetContent(): React.JSX.Element {
   const statusBarUserVisible = useUIStore((s) => s.statusBarVisible);
   const aboveGridSlot = useSpreadsheetEmbedSlot('above-grid');
   const showFormulaBar = formulaBarGated && formulaBarUserVisible;
-  const showStatusBar = statusBarUserVisible;
+  const showStatusBar = statusBarGated && statusBarUserVisible;
   const { mode: displayMode, effectiveScheme } = useSpreadsheetDisplayMode();
 
   const workbook = useWorkbook();

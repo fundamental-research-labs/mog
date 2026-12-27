@@ -365,6 +365,7 @@ dependencies = [
  "formula-types",
  "getrandom 0.2.17",
  "js-sys",
+ "mog",
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
@@ -1038,6 +1039,24 @@ checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
 dependencies = [
  "adler2",
  "simd-adler32",
+]
+
+[[package]]
+name = "mog"
+version = "1.0.0"
+dependencies = [
+ "compute-api",
+ "domain-types",
+ "errno",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+ "value-types",
+ "windows-sys",
+ "xlsx-api",
 ]
 
 [[package]]

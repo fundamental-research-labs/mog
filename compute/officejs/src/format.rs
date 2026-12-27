@@ -1,13 +1,21 @@
 use std::collections::HashMap;
 
-use compute_api::{CellRange, Sheet};
+use compute_api::Sheet;
 use serde_json::{Map, Value, json};
+
+use crate::range_navigation::{RangeAddress, parse_range_address};
+
+/// A whole worksheet is formatted this many columns wide, or as wide as its cells reach.
+const SHEET_FORMAT_COLUMNS: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatError {
     pub code: &'static str,
     pub message: String,
 }
+
+/// Zero-based `(start_row, start_column, end_row, end_column)`.
+type Bounds = (u32, u32, u32, u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FormatKind {
@@ -20,12 +28,17 @@ enum FormatKind {
 #[derive(Clone)]
 pub(crate) struct FormatRef {
     sheet: Sheet,
-    address: String,
+    area: RangeAddress,
     kind: FormatKind,
 }
 
 impl FormatRef {
-    pub(crate) fn new(sheet: Sheet, address: String, kind: &str) -> Result<Self, FormatError> {
+    /// `address` is `None` for the whole worksheet.
+    pub(crate) fn new(
+        sheet: Sheet,
+        address: Option<&str>,
+        kind: &str,
+    ) -> Result<Self, FormatError> {
         let kind = match kind {
             "format" => FormatKind::Format,
             "font" => FormatKind::Font,
@@ -33,14 +46,13 @@ impl FormatRef {
             "protection" => FormatKind::Protection,
             _ => return Err(invalid(format!("Unsupported range format kind '{kind}'"))),
         };
-        CellRange::from(address.as_str())
-            .resolve()
-            .map_err(|error| invalid(error.to_string()))?;
-        Ok(Self {
-            sheet,
-            address,
-            kind,
-        })
+        let area = match address {
+            Some(address) => {
+                parse_range_address(&sheet, address).map_err(|error| invalid(error.message))?
+            }
+            None => RangeAddress::WholeSheet,
+        };
+        Ok(Self { sheet, area, kind })
     }
 
     pub(crate) fn load(
@@ -93,6 +105,9 @@ impl FormatRef {
     }
 
     pub(crate) fn set(&self, property: &str, value: &Value) -> Result<(), FormatError> {
+        if self.kind == FormatKind::Format && matches!(property, "autofitColumns" | "autofitRows") {
+            return self.autofit(property == "autofitColumns");
+        }
         if self.kind == FormatKind::Format && property == "adjustIndent" {
             let amount = value
                 .as_i64()
@@ -136,42 +151,112 @@ impl FormatRef {
             return self.set_layout(property, value);
         }
         if self.kind == FormatKind::Fill && property == "clear" {
-            self.sheet
-                .formats()
-                .patch_format_for_ranges(
-                    vec![self.bounds()?],
-                    serde_json::from_value(json!({})).map_err(encoding)?,
-                    vec![
-                        "backgroundColor".to_string(),
-                        "backgroundColorTint".to_string(),
-                        "patternType".to_string(),
-                        "patternForegroundColor".to_string(),
-                        "patternForegroundColorTint".to_string(),
-                        "gradientFill".to_string(),
-                    ],
-                )
-                .map_err(engine)?;
-            return Ok(());
+            return self.patch(
+                json!({}),
+                vec![
+                    "backgroundColor".to_string(),
+                    "backgroundColorTint".to_string(),
+                    "patternType".to_string(),
+                    "patternForegroundColor".to_string(),
+                    "patternForegroundColorTint".to_string(),
+                    "gradientFill".to_string(),
+                ],
+            );
         }
 
         let (field, value) = write_property(self.kind, property, value)?;
         let mut patch = Map::new();
         patch.insert(field.to_string(), value);
-        self.sheet
-            .formats()
-            .patch_format_for_ranges(
-                vec![self.bounds()?],
-                serde_json::from_value(Value::Object(patch)).map_err(encoding)?,
-                Vec::new(),
-            )
-            .map_err(engine)?;
+        self.patch(Value::Object(patch), Vec::new())
+    }
+
+    /// The cells to read or write one by one: all of a bounded range, or the part of whole rows
+    /// or columns that has values. The rest has its row or column format.
+    fn cells(&self) -> Result<Option<Bounds>, FormatError> {
+        let bounds = self.area.bounds();
+        if matches!(self.area, RangeAddress::Cells { .. }) {
+            return Ok(Some(bounds));
+        }
+        self.sheet.used_range_bounds(bounds, true).map_err(engine)
+    }
+
+    /// `cells`, or the first cell of an unused area, which stands for the rest of it.
+    fn bounds(&self) -> Result<Bounds, FormatError> {
+        let (row, column, ..) = self.area.bounds();
+        Ok(self.cells()?.unwrap_or((row, column, row, column)))
+    }
+
+    /// The columns or rows a format covers from end to end.
+    fn columns(&self) -> Result<std::ops::RangeInclusive<u32>, FormatError> {
+        let (_, start, _, end) = self.area.bounds();
+        if self.area != RangeAddress::WholeSheet {
+            return Ok(start..=end);
+        }
+        let used = self.cells()?.map_or(0, |(.., column)| column);
+        Ok(0..=used.max(SHEET_FORMAT_COLUMNS - 1))
+    }
+
+    fn rows(&self) -> Result<std::ops::RangeInclusive<u32>, FormatError> {
+        let (start, _, end, _) = self.area.bounds();
+        if matches!(
+            self.area,
+            RangeAddress::Rows { .. } | RangeAddress::Cells { .. }
+        ) {
+            return Ok(start..=end);
+        }
+        let (start, _, end, _) = self.bounds()?;
+        Ok(start..=end)
+    }
+
+    pub(crate) fn set_number_format(&self, code: &str) -> Result<(), FormatError> {
+        self.patch(json!({ "numberFormat": code }), Vec::new())
+    }
+
+    fn patch(&self, patch: Value, clear: Vec<String>) -> Result<(), FormatError> {
+        let format = || serde_json::from_value(patch.clone()).map_err(encoding);
+        let formats = self.sheet.formats();
+        match self.area {
+            RangeAddress::Cells { .. } => {}
+            RangeAddress::Rows { start, end } => {
+                for row in start..=end {
+                    formats
+                        .patch_row_format(row, format()?, clear.clone())
+                        .map_err(engine)?;
+                }
+            }
+            RangeAddress::Columns { .. } | RangeAddress::WholeSheet => {
+                for column in self.columns()? {
+                    formats
+                        .patch_col_format(column, format()?, clear.clone())
+                        .map_err(engine)?;
+                }
+            }
+        }
+        if let Some(cells) = self.cells()? {
+            formats
+                .patch_format_for_ranges(vec![cells], format()?, clear)
+                .map_err(engine)?;
+        }
         Ok(())
     }
 
-    fn bounds(&self) -> Result<(u32, u32, u32, u32), FormatError> {
-        CellRange::from(self.address.as_str())
-            .resolve()
-            .map_err(|error| invalid(error.to_string()))
+    /// Size the columns or rows to what is in them.
+    fn autofit(&self, columns: bool) -> Result<(), FormatError> {
+        let Some((start_row, start_column, end_row, end_column)) = self
+            .sheet
+            .used_range_bounds(self.area.bounds(), true)
+            .map_err(engine)?
+        else {
+            return Ok(());
+        };
+        let layout = self.sheet.layout();
+        if columns {
+            layout.auto_fit_columns((start_column..=end_column).collect())
+        } else {
+            layout.auto_fit_rows((start_row..=end_row).collect())
+        }
+        .map_err(engine)?;
+        Ok(())
     }
 
     fn load_layout(
@@ -212,14 +297,13 @@ impl FormatRef {
             return Err(invalid(format!("{property} must be non-negative")));
         }
         let pixels = points_to_pixels(points);
-        let (start_row, start_col, end_row, end_col) = self.bounds()?;
         let layout = self.sheet.layout();
         if property == "columnWidth" {
-            for col in start_col..=end_col {
+            for col in self.columns()? {
                 layout.set_col_width(col, pixels).map_err(engine)?;
             }
         } else {
-            for row in start_row..=end_row {
+            for row in self.rows()? {
                 layout.set_row_height(row, pixels).map_err(engine)?;
             }
         }

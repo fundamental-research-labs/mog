@@ -20,6 +20,12 @@ pub(super) fn patch_row_format(
 ) -> Result<MutationResult, ComputeError> {
     validation::format::validate_cell_format(&format)?;
     properties::apply_format_patch(&CellFormat::default(), &format, &clear_fields)?;
+    services::structural::ensure_axis_capacity(
+        &mut engine.stores,
+        &mut engine.cell_store,
+        sheet_id,
+        row, 0,
+    )?;
     let result = services::formatting::patch_row_format(
         &mut engine.stores,
         sheet_id,
@@ -51,6 +57,12 @@ pub(super) fn patch_col_format(
 ) -> Result<MutationResult, ComputeError> {
     validation::format::validate_cell_format(&format)?;
     properties::apply_format_patch(&CellFormat::default(), &format, &clear_fields)?;
+    services::structural::ensure_axis_capacity(
+        &mut engine.stores,
+        &mut engine.cell_store,
+        sheet_id,
+        0, col,
+    )?;
     let result = services::formatting::patch_col_format(
         &mut engine.stores,
         sheet_id,

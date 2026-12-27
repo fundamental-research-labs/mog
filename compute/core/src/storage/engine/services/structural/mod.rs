@@ -11,8 +11,8 @@ mod pre_delete_reanchor;
 mod structure_change;
 
 pub(in crate::storage::engine) use self::dimensions::{
-    hide_columns, hide_rows, set_col_width, set_col_width_chars, set_col_widths,
-    set_col_widths_chars, set_row_height, unhide_columns, unhide_rows,
+    ensure_axis_capacity, hide_columns, hide_rows, set_col_width, set_col_width_chars,
+    set_col_widths, set_col_widths_chars, set_row_height, unhide_columns, unhide_rows,
 };
 pub(in crate::storage::engine) use self::floating_bounds::recompute_floating_object_bounds;
 pub(in crate::storage::engine) use self::identity::{

@@ -13,8 +13,8 @@ use super::floating_bounds::recompute_floating_object_bounds;
 // Dimension Operations (self-contained core logic)
 // -------------------------------------------------------------------
 
-/// Grow native axis identities before a dimension override is attached.
-fn ensure_axis_capacity(
+/// Grow native axis identities before a dimension or format override is attached.
+pub(in crate::storage::engine) fn ensure_axis_capacity(
     stores: &mut EngineStores,
     cell_store: &mut crate::cells::CellStore,
     sheet_id: &SheetId,

@@ -1231,19 +1231,14 @@ impl Host {
                             code: "InvalidObjectPath",
                             message: "The range object is not available.".to_string(),
                         })?;
-                    if range_has_unbounded_dimension(&range)? {
+                    if range.is_null_object {
                         return Err(BatchError {
-                            code: "InvalidArgument",
-                            message: "Range formatting requires a bounded range.".to_string(),
+                            code: "InvalidObjectPath",
+                            message: "The range object is a null object.".to_string(),
                         });
                     }
-                    let address = range.address.ok_or_else(|| BatchError {
-                        code: "InvalidArgument",
-                        message: "Range formatting cannot be used on an unbounded worksheet range"
-                            .to_string(),
-                    })?;
-                    let format =
-                        FormatRef::new(range.sheet, address, &kind).map_err(format_error)?;
+                    let format = FormatRef::new(range.sheet, range.address.as_deref(), &kind)
+                        .map_err(format_error)?;
                     self.formats
                         .lock()
                         .expect("formats lock")
@@ -2279,6 +2274,25 @@ impl Host {
                             code: "InvalidObjectPath",
                             message: "The range object is not available.".to_string(),
                         })?;
+                    // One value for the whole range, such as one number format for a column.
+                    let single = match &value {
+                        // A formula is written per cell: one for all of them would leave its
+                        // relative references open to two readings.
+                        Value::Array(_) | Value::Null => None,
+                        Value::String(text) if text.starts_with('=') => None,
+                        single => Some(single.clone()),
+                    };
+                    if property == "numberFormat"
+                        && let Some(Value::String(code)) = &single
+                    {
+                        parsed_range(&range)?;
+                        FormatRef::new(range.sheet, range.address.as_deref(), "format")
+                            .and_then(|format| {
+                                format.set_number_format(&range_content::canonicalize_excel_numfmt(code))
+                            })
+                            .map_err(format_error)?;
+                        continue;
+                    }
                     if range_has_unbounded_dimension(&range)? {
                         return Err(BatchError {
                             code: "InvalidArgument",
@@ -2291,6 +2305,15 @@ impl Host {
                             "Range.{property} cannot be set on an unbounded worksheet range"
                         ),
                     })?;
+                    let value = match single {
+                        Some(single) => {
+                            let (start_row, start_column, end_row, end_column) =
+                                parsed_range(&range)?.bounds();
+                            let row = vec![single; (end_column - start_column + 1) as usize];
+                            json!(vec![row; (end_row - start_row + 1) as usize])
+                        }
+                        None => value,
+                    };
                     if property == "numberFormat" {
                         range_content::set(&range.sheet, address, &property, &value)
                             .map_err(range_content_error)?;

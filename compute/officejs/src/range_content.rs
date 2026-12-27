@@ -137,7 +137,7 @@ pub(crate) fn set(
 /// Excel quotes currency `$` and escapes hyphens in date tokens when it
 /// writes `xl/styles.xml`. The script-visible `Range.numberFormat` value is
 /// the unquoted form; export comparison uses the stored code.
-fn canonicalize_excel_numfmt(code: &str) -> String {
+pub(crate) fn canonicalize_excel_numfmt(code: &str) -> String {
     let looks_like_date = is_date_number_format(code);
     let mut out = String::with_capacity(code.len() + 8);
     let chars: Vec<char> = code.chars().collect();

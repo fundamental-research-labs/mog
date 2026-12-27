@@ -160,4 +160,12 @@ impl ComputeEngine {
         self.finish_open_history_action();
         self.replay_history(true)
     }
+    /// Forget what was undone, so a change that was taken back cannot be redone.
+    #[bridge::write]
+    pub fn clear_redo(
+        &mut self,
+    ) -> Result<crate::snapshot::MutationResult, value_types::ComputeError> {
+        self.history.redo.clear();
+        Ok(crate::snapshot::MutationResult::empty())
+    }
 }

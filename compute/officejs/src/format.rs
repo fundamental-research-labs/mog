@@ -14,6 +14,9 @@ pub struct FormatError {
     pub message: String,
 }
 
+/// Pixels left beside the longest text in a column sized to fit.
+const AUTOFIT_ROOM: f64 = 10.0;
+
 /// Zero-based `(start_row, start_column, end_row, end_column)`.
 type Bounds = (u32, u32, u32, u32);
 
@@ -250,12 +253,22 @@ impl FormatRef {
             return Ok(());
         };
         let layout = self.sheet.layout();
-        if columns {
-            layout.auto_fit_columns((start_column..=end_column).collect())
-        } else {
-            layout.auto_fit_rows((start_row..=end_row).collect())
+        if !columns {
+            let rows = (start_row..=end_row).collect();
+            layout.auto_fit_rows(rows).map_err(engine)?;
+            return Ok(());
         }
-        .map_err(engine)?;
+        let columns = start_column..=end_column;
+        layout
+            .auto_fit_columns(columns.clone().collect())
+            .map_err(engine)?;
+        // Text that exactly fills its column runs into the next one.
+        let mut widths = Vec::new();
+        for column in columns {
+            let width = layout.get_col_width(column).map_err(engine)?;
+            widths.push((column, width + AUTOFIT_ROOM));
+        }
+        layout.set_col_widths(widths).map_err(engine)?;
         Ok(())
     }
 

@@ -74,6 +74,7 @@ export {
   clampZoom,
   formatZoomPercent,
   getZoomLevel,
+  zoomBesideFrozen,
   nearestPreset,
   parseZoomPercent,
   zoomLevelToScale,

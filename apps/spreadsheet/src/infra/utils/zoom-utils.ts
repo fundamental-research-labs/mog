@@ -54,6 +54,20 @@ export function zoomScaleToLevel(scale: number | null | undefined): number | nul
   return clampZoom(scale / 100);
 }
 
+/** The most of the view that frozen columns may take, and the smallest zoom used to keep to it. */
+const FROZEN_SHARE = 2 / 3;
+const SMALLEST_FIT = 0.6;
+
+/**
+ * The zoom at which frozen columns leave room for what scrolls beside them. Frozen columns as wide
+ * as the view hide every other column, however far it is scrolled.
+ */
+export function zoomBesideFrozen(zoom: number, frozenWidth: number, viewWidth: number): number {
+  if (frozenWidth <= 0 || viewWidth <= 0) return zoom;
+  const fits = Math.floor(((viewWidth * FROZEN_SHARE) / frozenWidth) * 100) / 100;
+  return Math.min(zoom, Math.max(SMALLEST_FIT, fits));
+}
+
 /**
  * Format zoom level as percentage string (e.g., "100%")
  */

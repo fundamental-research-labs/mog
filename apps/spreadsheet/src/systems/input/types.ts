@@ -353,6 +353,9 @@ export interface IInputSystem {
    */
   onZoomChange(callback: (zoom: number, center?: Point) => void): () => void;
 
+  /** The zoom a gesture starts from, when something else set it. Tells nobody. */
+  startZoomFrom(level: number): void;
+
   // ===========================================================================
   // ACTOR ACCESS LAYER
   // ===========================================================================

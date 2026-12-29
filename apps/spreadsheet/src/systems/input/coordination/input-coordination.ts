@@ -1203,6 +1203,12 @@ export class InputCoordinator {
     this.requestRender?.();
   }
 
+  /** The zoom the next gesture starts from, when the sheet was given one some other way. */
+  startZoomFrom(level: number): void {
+    this.assertNotDisposed();
+    this.zoomPhysics.setLevel(level);
+  }
+
   /**
    * Subscribe to scroll state changes.
    */

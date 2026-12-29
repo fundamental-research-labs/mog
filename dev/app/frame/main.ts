@@ -65,6 +65,8 @@ async function open(request: Extract<FrameRequest, { type: 'open' }>): Promise<F
       print: 'disabled',
     },
     featurePolicy: {
+      // The workbook is saved for each change, and looking closer is not one.
+      capabilities: { zoomInWorkbook: false },
       ribbonVisibility: {
         // With no ribbon, a formula bar that is put away could not be brought back.
         formulaBar: { controls: { hideFormulaBar: false, toggleAiFormulaBar: false } },

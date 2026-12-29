@@ -172,7 +172,11 @@ export const SpreadsheetGrid = memo(function SpreadsheetGrid({
     [wb],
   );
 
-  const { currentZoom, setZoomLevel, persistZoomLevel } = useSheetZoomState(wb, activeSheetId);
+  const { currentZoom, setZoomLevel, persistZoomLevel } = useSheetZoomState(
+    wb,
+    activeSheetId,
+    dimensions.width,
+  );
   const openEditSparklineDialog = useUIStore((s) => s.openEditSparklineDialog);
 
   // Get UI Store API for per-sheet scroll position restoration

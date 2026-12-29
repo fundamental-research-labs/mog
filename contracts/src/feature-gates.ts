@@ -97,6 +97,11 @@ export interface FeatureGates {
     sheetTabs?: boolean;
     contextMenu?: boolean;
     freezePanes?: boolean;
+    /**
+     * Keep zoom in the workbook. When false, zoom is only how this view shows a sheet: it changes
+     * nothing, and frozen columns that fill the view open small enough to leave room beside them.
+     */
+    zoomInWorkbook?: boolean;
     dataValidation?: boolean;
     /** Show in-cell date picker affordances and calendar popovers for date cells. */
     datePicker?: boolean;

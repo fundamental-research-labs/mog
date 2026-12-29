@@ -383,6 +383,10 @@ export class InputSystem implements IInputSystem {
     };
   }
 
+  startZoomFrom(level: number): void {
+    this.inputCoordinator.startZoomFrom(level);
+  }
+
   // ===========================================================================
   // Cross-System Coordination
   // ===========================================================================

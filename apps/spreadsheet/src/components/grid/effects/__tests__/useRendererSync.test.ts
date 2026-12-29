@@ -6,6 +6,7 @@ function createCoordinator(activeCell: { row: number; col: number } | null, zoom
   const getActiveCell = jest.fn(() => activeCell);
   const scrollToActiveCell = jest.fn();
   const getZoom = jest.fn(() => zoom);
+  const startZoomFrom = jest.fn();
 
   return {
     coordinator: {
@@ -18,6 +19,7 @@ function createCoordinator(activeCell: { row: number; col: number } | null, zoom
           },
         },
       },
+      input: { startZoomFrom },
       renderer: {
         getZoom,
         scrollToActiveCell,
@@ -26,6 +28,7 @@ function createCoordinator(activeCell: { row: number; col: number } | null, zoom
     getActiveCell,
     getZoom,
     scrollToActiveCell,
+    startZoomFrom,
   };
 }
 
@@ -47,11 +50,12 @@ describe('syncRendererZoom', () => {
 
   it('does not request a scroll when there is no active cell', () => {
     const setZoom = jest.fn();
-    const { coordinator, scrollToActiveCell } = createCoordinator(null);
+    const { coordinator, scrollToActiveCell, startZoomFrom } = createCoordinator(null);
 
     syncRendererZoom({ currentZoom: 0.75, coordinator, setZoom });
 
     expect(setZoom).toHaveBeenCalledWith(0.75);
+    expect(startZoomFrom).toHaveBeenCalledWith(0.75);
     expect(scrollToActiveCell).not.toHaveBeenCalled();
   });
 

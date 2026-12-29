@@ -79,6 +79,8 @@ export function syncRendererZoom(options: RendererZoomSyncOptions): void {
   }
 
   setZoom(currentZoom);
+  // Or a pinch would start from the zoom of the last one.
+  coordinator.input.startZoomFrom(currentZoom);
 
   const activeCell = coordinator.grid.access.accessors.selection.getActiveCell();
   if (activeCell) {

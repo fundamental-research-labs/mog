@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-engine=cbd9f19c042ea7716b08a7f9756ffc551b4c4254
+engine=3e3024f123148cd907182aefe2d539de39eb8f95
 if ! git cat-file -e "$engine^{commit}" 2>/dev/null; then
   git fetch --no-tags origin "$engine"
 fi

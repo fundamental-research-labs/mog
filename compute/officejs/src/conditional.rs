@@ -124,7 +124,7 @@ impl ExtensionObject for ConditionalFormatRef {
                         "dataBar" => "DataBar",
                         "iconSet" => "IconSet",
                         "containsText" => "ContainsText",
-                        "expression" => "Custom",
+                        "formula" | "expression" => "Custom",
                         "top10" => "TopBottom",
                         _ => "PresetCriteria",
                     }),
@@ -340,6 +340,13 @@ fn persist(sheet: &compute_api::Sheet, state: &Value) -> Result<(), BatchError> 
 fn default_rule(cf_type: &str, id: &str) -> Result<Value, BatchError> {
     let token = normalize_type(cf_type);
     Ok(match token.as_str() {
+        "Custom" => json!({
+            "type": "formula",
+            "id": format!("{id}-rule"),
+            "priority": 1,
+            "formula": "FALSE()",
+            "style": {},
+        }),
         "CellValue" => json!({
             "type": "cellValue",
             "id": format!("{id}-rule"),
@@ -405,13 +412,28 @@ fn apply_to_state(state: &mut Value, property: &str, value: &Value) -> Result<()
         .ok_or_else(|| invalid("conditional format has no rule"))?;
     match property {
         "cellValue.rule" => apply_cell_value_rule(rule, value)?,
-        "cellValue.format.fill.color" => {
+        "custom.rule" => {
+            if rule["type"] != "formula" {
+                return Err(invalid("custom.rule requires a custom conditional format"));
+            }
+            // The XLSX formula element stores the expression without Excel's leading '='.
+            let formula = value["formula"]
+                .as_str()
+                .map(str::trim)
+                .map(|s| s.strip_prefix('=').unwrap_or(s).trim())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| invalid("custom.rule.formula must be a non-empty string"))?;
+            rule["formula"] = json!(formula);
+        }
+        "custom.format.fill.color" | "cellValue.format.fill.color" => {
             set_style_field(rule, "backgroundColor", map_color(value))?
         }
-        "cellValue.format.font.bold"
+        "custom.format.font.bold"
+        | "cellValue.format.font.bold"
         | "textComparison.format.font.bold"
         | "preset.format.font.bold" => set_style_field(rule, "bold", value.clone())?,
-        "cellValue.format.font.color"
+        "custom.format.font.color"
+        | "cellValue.format.font.color"
         | "textComparison.format.font.color"
         | "preset.format.font.color" => set_style_field(rule, "fontColor", map_color(value))?,
         "preset.format.fill.color" | "textComparison.format.fill.color" => {
@@ -593,6 +615,7 @@ fn map_icon_set(token: &str) -> String {
 
 fn normalize_type(cf_type: &str) -> String {
     match cf_type {
+        "Custom" | "custom" => "Custom".to_string(),
         "CellValue" | "cellValue" => "CellValue".to_string(),
         "ColorScale" | "colorScale" => "ColorScale".to_string(),
         "DataBar" | "dataBar" => "DataBar".to_string(),

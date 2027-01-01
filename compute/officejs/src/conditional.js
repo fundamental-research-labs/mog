@@ -59,7 +59,21 @@
     this._parent = parent;
     this._prefix = prefix;
   }
+  function CustomRule(parent) {
+    this._parent = parent;
+  }
+  Object.defineProperty(CustomRule.prototype, "formula", {
+    set: function (value) {
+      queueParentSet(this._parent, "custom.rule", { formula: value });
+    },
+  });
+
   Object.defineProperty(RuleProxy.prototype, "rule", {
+    get: function () {
+      if (this._prefix !== "custom") return undefined;
+      if (!this._rule) this._rule = new CustomRule(this._parent);
+      return this._rule;
+    },
     set: function (value) {
       queueParentSet(this._parent, this._prefix + ".rule", value);
     },
@@ -110,7 +124,7 @@
   ConditionalFormat.prototype.getRange = function () { return formatRange(this, false); };
   ConditionalFormat.prototype.getRangeOrNullObject = function () { return formatRange(this, true); };
 
-  ["cellValue", "colorScale", "dataBar", "iconSet", "preset", "textComparison"].forEach(
+  ["custom", "cellValue", "colorScale", "dataBar", "iconSet", "preset", "textComparison"].forEach(
     function (name) {
       Object.defineProperty(ConditionalFormat.prototype, name, {
         get: function () {

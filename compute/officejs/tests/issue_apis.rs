@@ -354,9 +354,7 @@ fn pivot_count_on_text_uses_counta_and_left_aligns_row_labels() {
     )
     .expect("pivot count should succeed");
     let pivot = workbook.sheet_by_name("Pivot").unwrap();
-    let values = pivot
-        .get_range_values_2d("A1:B4")
-        .expect("pivot values");
+    let values = pivot.get_range_values_2d("A1:B4").expect("pivot values");
     assert_eq!(values[0][0].to_string(), "Row Labels");
     assert!(
         values[3][1].to_string() == "5" || values[3][1].to_string() == "5.0",
@@ -405,10 +403,66 @@ fn pivot_column_and_filter_extras_do_not_left_align_header_captions() {
     assert_eq!(values[1][0].to_string(), "Row Labels");
     let header = serde_json::to_value(pivot.formats().get_cell_format(1, 0).unwrap()).unwrap();
     assert_ne!(
-        header["horizontalAlign"],
-        "left",
+        header["horizontalAlign"], "left",
         "Row Labels caption must not keep leftover item alignment"
     );
     let item = serde_json::to_value(pivot.formats().get_cell_format(2, 0).unwrap()).unwrap();
     assert_eq!(item["horizontalAlign"], "left");
+}
+
+#[test]
+fn custom_conditional_format_stores_expression_and_style() {
+    let workbook = blank();
+    run_office_js_with_workbook(
+        &workbook,
+        r##"
+        await Excel.run(async (context) => {
+          const sheet = context.workbook.worksheets.getActiveWorksheet();
+          const formats = sheet.getRange("B2:C3").conditionalFormats;
+          const cf = formats.add(Excel.ConditionalFormatType.custom);
+          cf.custom.rule.formula = "=B2>=$A$1";
+          cf.custom.format.fill.color = "#DDEFD9";
+          cf.custom.format.font.color = "#2F5D29";
+          await context.sync();
+          const saved = formats.getItemAt(0);
+          saved.load("type");
+          await context.sync();
+          if (saved.type !== Excel.ConditionalFormatType.custom) throw Error(saved.type);
+        });
+        "##,
+    )
+    .unwrap();
+    let formats = workbook
+        .sheet_by_name("Sheet1")
+        .unwrap()
+        .conditional_formats()
+        .get_all_rules()
+        .unwrap();
+    let rule = serde_json::to_value(&formats[0].rules[0]).unwrap();
+    assert_eq!(rule["formula"], "B2>=$A$1");
+    assert_eq!(rule["style"]["backgroundColor"], "#DDEFD9");
+    assert_eq!(rule["style"]["fontColor"], "#2F5D29");
+}
+
+#[test]
+fn custom_conditional_format_rejects_empty_expression() {
+    let workbook = blank();
+    let result = run_office_js_with_workbook(
+        &workbook,
+        r#"
+        await Excel.run(async (context) => {
+          const sheet = context.workbook.worksheets.getActiveWorksheet();
+          const cf = sheet.getRange("A1").conditionalFormats.add("custom");
+          cf.custom.rule.formula = "= ";
+          await context.sync();
+        });
+        "#,
+    );
+    assert!(
+        result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("non-empty string")
+    );
 }

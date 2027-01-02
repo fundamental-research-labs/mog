@@ -1,15 +1,15 @@
 use cell_types::{SheetId, SheetPos};
 use domain_types::CellData;
-use rustc_hash::FxHashMap;
 use value_types::CellValue;
 
 use crate::cells::CellStore;
 use crate::storage::engine::stores::EngineStores;
-use crate::storage::properties::get_properties_by_id;
+use crate::storage::properties::stored_properties;
 
 use super::super::PaletteOps;
 use super::materialize::{build_cell_data_for_cell_id, range_payload_cell};
 use super::metadata_reads::batch_read_array_refs_and_formula_metadata;
+use super::sheet_cells::SheetCells;
 use super::style_ids::positional_style_id_at;
 
 pub(in crate::storage::engine) fn export_cells_for_sheet(
@@ -23,10 +23,20 @@ pub(in crate::storage::engine) fn export_cells_for_sheet(
     let (array_refs, formula_metadata, rich_strings) =
         batch_read_array_refs_and_formula_metadata(stores, cell_store, sheet_id);
 
-    let mut cells_by_pos: FxHashMap<(u32, u32), CellData> = FxHashMap::default();
+    let mut cells_by_pos = SheetCells::default();
     if let Some(sheet) = cell_store.get_sheet(sheet_id) {
-        profile.counter("registered_cells", sheet.cells().count() as u64);
-        for (cell_id, row, col) in sheet.cells() {
+        let mut registered: Vec<_> = sheet
+            .cells()
+            .map(|(cell_id, row, col)| ((row, col), cell_id))
+            .collect();
+        registered.sort_unstable_by_key(|(at, _)| *at);
+        profile.counter("registered_cells", registered.len() as u64);
+        cells_by_pos.reserve(registered.len());
+        for ((row, col), cell_id) in registered {
+            // Materialize only this cell's properties, then move their cache
+            // strings into the export cell instead of copying a whole sheet.
+            let (properties, has_format) =
+                stored_properties(&stores.storage, sheet_id, &cell_id).unwrap_or_default();
             if let Some(mut cell) = build_cell_data_for_cell_id(
                 stores,
                 cell_store,
@@ -34,9 +44,8 @@ pub(in crate::storage::engine) fn export_cells_for_sheet(
                 &cell_id,
                 row,
                 col,
-                // Materialize only this cell's properties, then move their cache
-                // strings into the export cell instead of copying a whole sheet.
-                get_properties_by_id(&stores.storage, sheet_id, &cell_id).unwrap_or_default(),
+                properties,
+                has_format,
                 &array_refs,
                 &formula_metadata,
                 &rich_strings,
@@ -47,7 +56,7 @@ pub(in crate::storage::engine) fn export_cells_for_sheet(
                     cell.style_id =
                         positional_style_id_at(stores, cell_store, sheet_id, row, col, palette);
                 }
-                cells_by_pos.insert((row, col), cell);
+                cells_by_pos.append((row, col), cell);
             }
         }
 
@@ -77,15 +86,15 @@ pub(in crate::storage::engine) fn export_cells_for_sheet(
             if value.is_null() {
                 return;
             }
-            match cells_by_pos.entry((row, col)) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
+            match cells_by_pos.get_mut(&(row, col)) {
+                None => {
                     let mut cell = range_payload_cell(row, col, value);
                     cell.style_id =
                         positional_style_id_at(stores, cell_store, sheet_id, row, col, palette);
-                    entry.insert(cell);
+                    cells_by_pos.insert((row, col), cell);
                 }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    merge_live_projected_value(entry.get_mut(), value);
+                Some(existing) => {
+                    merge_live_projected_value(existing, value);
                 }
             }
         });
@@ -109,12 +118,12 @@ pub(in crate::storage::engine) fn export_cells_for_sheet(
                     ) {
                         continue;
                     }
-                    match cells_by_pos.entry(key) {
-                        std::collections::hash_map::Entry::Vacant(entry) => {
-                            entry.insert(cached.clone());
+                    match cells_by_pos.get_mut(&key) {
+                        None => {
+                            cells_by_pos.insert(key, cached.clone());
                         }
-                        std::collections::hash_map::Entry::Occupied(mut entry) => {
-                            merge_current_imported_cache_metadata(entry.get_mut(), cached);
+                        Some(existing) => {
+                            merge_current_imported_cache_metadata(existing, cached);
                         }
                     }
                     continue;
@@ -185,12 +194,12 @@ pub(in crate::storage::engine) fn export_cells_for_sheet(
         {
             for row in region.start_row..=region.end_row {
                 for col in region.start_col..=region.end_col {
-                    cells_by_pos.entry((row, col)).or_insert_with(|| {
+                    if cells_by_pos.get_mut(&(row, col)).is_none() {
                         let mut cell = range_payload_cell(row, col, CellValue::Null);
                         cell.style_id =
                             positional_style_id_at(stores, cell_store, sheet_id, row, col, palette);
-                        cell
-                    });
+                        cells_by_pos.insert((row, col), cell);
+                    }
                 }
             }
         }
@@ -223,14 +232,14 @@ pub(in crate::storage::engine) fn export_cells_for_sheet(
                     continue;
                 }
 
-                match cells_by_pos.entry((row, col)) {
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(range_payload_cell(row, col, value.clone()));
+                match cells_by_pos.get_mut(&(row, col)) {
+                    None => {
+                        cells_by_pos
+                            .insert((row, col), range_payload_cell(row, col, value.clone()));
                     }
-                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    Some(existing) => {
                         // Identity-only formatted cells (pivot labels with
                         // alignment) must not hide generated overlay values.
-                        let existing = entry.get_mut();
                         if existing.formula.is_none() && existing.value.is_null() {
                             existing.value = value.clone();
                         }
@@ -240,9 +249,7 @@ pub(in crate::storage::engine) fn export_cells_for_sheet(
         }
     }
 
-    let mut cells: Vec<CellData> = cells_by_pos.into_values().collect();
-    // Sort by (row, col) to maintain deterministic output order
-    cells.sort_by_key(|c| (c.row, c.col));
+    let cells = cells_by_pos.into_rows();
 
     profile.counter("cells", cells.len() as u64);
     cells

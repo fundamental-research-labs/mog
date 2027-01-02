@@ -102,13 +102,10 @@ struct SharedFormulaCandidate<'a> {
 }
 
 pub(super) fn shared_formula_export_plan(cells: &[DomainCellData]) -> SharedFormulaExportPlan {
-    let mut cells_by_pos = HashMap::with_capacity(cells.len());
     let mut candidates: HashMap<u32, SharedFormulaCandidate<'_>> = HashMap::new();
     let mut diagnostics = Vec::new();
 
     for cell in cells {
-        cells_by_pos.insert((cell.row, cell.col), cell);
-
         let Some(formula) = cell.cell_formula.as_ref() else {
             continue;
         };
@@ -141,6 +138,14 @@ pub(super) fn shared_formula_export_plan(cells: &[DomainCellData]) -> SharedForm
     }
 
     let mut metadata_by_cell = HashMap::new();
+    let cells_by_pos = if candidates.is_empty() {
+        HashMap::new()
+    } else {
+        cells
+            .iter()
+            .map(|cell| ((cell.row, cell.col), cell))
+            .collect()
+    };
     for candidate in candidates.into_values() {
         match validate_shared_formula_candidate(&candidate, &cells_by_pos) {
             Ok(group) => {

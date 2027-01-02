@@ -4,6 +4,7 @@ mod materialize;
 mod metadata_reads;
 mod overlays;
 mod row_col_styles;
+mod sheet_cells;
 mod style_ids;
 mod style_runs;
 

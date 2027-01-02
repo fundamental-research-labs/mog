@@ -170,6 +170,7 @@ fn assemble_engine_inner(
         stream_load_stats: xlsx_parser::StreamLoadStats::default(),
         import_report: domain_types::ImportReport::default(),
         runtime_diagnostics: Default::default(),
+        cell_readings: Default::default(),
         version_runtime_operation_context: Default::default(),
 
         scenario_session: crate::what_if::scenarios::ScenarioSessionState::default(),

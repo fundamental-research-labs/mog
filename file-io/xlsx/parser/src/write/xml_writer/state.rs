@@ -55,8 +55,8 @@ impl XmlWriter {
     }
 
     #[inline]
-    pub(super) fn push_element(&mut self, name: String) {
-        self.element_stack.push(name);
+    pub(super) fn push_element(&mut self, prefix: Option<&str>, name: &str) {
+        self.element_stack.push(prefix, name);
         self.state = ElementState::InAttributes;
         self.indent_level += 1;
     }
@@ -71,5 +71,46 @@ impl XmlWriter {
     #[inline]
     pub(super) fn decrement_indent(&mut self) {
         self.indent_level = self.indent_level.saturating_sub(1);
+    }
+}
+
+/// The names of the open elements, in one buffer: a worksheet opens one for every cell.
+#[derive(Debug, Default)]
+pub(super) struct ElementNames {
+    names: String,
+    starts: Vec<usize>,
+}
+
+impl ElementNames {
+    pub(super) fn push(&mut self, prefix: Option<&str>, name: &str) {
+        self.starts.push(self.names.len());
+        if let Some(prefix) = prefix {
+            self.names.push_str(prefix);
+            self.names.push(':');
+        }
+        self.names.push_str(name);
+    }
+
+    pub(super) fn pop(&mut self) {
+        if let Some(start) = self.starts.pop() {
+            self.names.truncate(start);
+        }
+    }
+
+    pub(super) fn last(&self) -> Option<&str> {
+        self.names.get(*self.starts.last()?..)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.starts.is_empty()
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.names.clear();
+        self.starts.clear();
     }
 }

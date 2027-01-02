@@ -89,6 +89,11 @@ impl IdentityResolver for ConcurrentIdentityResolver<'_> {
         let pos = SheetPos::new(row, col);
         // Fast path: cell already exists in cell_store (read-only, no lock)
         if let Some(id) = self.cell_store.resolve_cell_id(sheet, pos) {
+            // A range-backed cell's identity is made from its position and may not be registered.
+            // A formula that names it must still find it once rows or columns move.
+            if id.is_virtual() {
+                self.ghost_cells.entry((*sheet, pos)).or_insert(id);
+            }
             return id;
         }
         // Check/allocate in concurrent ghost map

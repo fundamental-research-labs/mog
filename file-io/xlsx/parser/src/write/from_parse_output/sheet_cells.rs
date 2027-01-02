@@ -1,9 +1,11 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use domain_types::{
     AuthoredStyleRun, CellData as DomainCellData, CellValue as DomainValue, DataTableRegion,
     SheetData,
 };
+use ooxml_types::worksheet::CellFormula;
 use value_types::CellError;
 
 use super::super::SharedStringsWriter;
@@ -65,52 +67,96 @@ pub(super) fn visit_cells(
     };
     for cell in &sheet_data.cells {
         let key = (cell.row, cell.col);
-        let is_data_table_master = data_table_master_formulas.contains_key(&key)
+        let master_formula = data_table_master_formulas.get(&key);
+        let is_data_table_master = master_formula.is_some()
             || cell.cell_formula.as_ref().is_some_and(|formula| {
                 formula.t == ooxml_types::worksheet::CellFormulaType::DataTable
             });
+        let style_id = cell
+            .style_id
+            .or_else(|| authored_style_at(cell.row, cell.col));
         // Data Table body cells carry a synthesized `=TABLE(r2, r1)` formula
         // in the data model. The OOXML representation only emits
         // `<f t="dataTable">` on the master cell.
-        let writer_cell = if data_table_body_positions.contains(&key)
+        let (formula, cell_formula) = if data_table_body_positions.contains(&key)
             || is_data_table_body_formula(cell, is_data_table_master)
         {
-            let mut sanitized = cell.clone();
-            sanitized.formula = None;
-            sanitized.cell_formula = None;
-            if sanitized.style_id.is_none() {
-                sanitized.style_id = authored_style_at(sanitized.row, sanitized.col);
-            }
-            convert_cell_with_metadata_refs(
-                &sanitized,
-                shared_strings,
-                emit_cell_metadata_refs,
-                style_remapper,
-            )
+            (None, None)
+        } else if let Some(cell_formula) = master_formula {
+            let formula = match &cell.formula {
+                Some(formula) => Cow::Borrowed(formula.as_str()),
+                None => Cow::Owned(data_table_formula_text(cell_formula)),
+            };
+            (Some(formula), Some(cell_formula))
         } else {
-            let mut canonical = cell.clone();
-            if canonical.style_id.is_none() {
-                canonical.style_id = authored_style_at(canonical.row, canonical.col);
-            }
-            canonical.cell_formula = shared_formula_plan
-                .metadata_for(canonical.row, canonical.col)
-                .cloned()
-                .or_else(|| current_formula_metadata(&canonical).cloned());
-            if let Some(cell_formula) = data_table_master_formulas.get(&key) {
-                canonical.cell_formula = Some(cell_formula.clone());
-                if canonical.formula.is_none() {
-                    canonical.formula = Some(data_table_formula_text(cell_formula));
-                }
-            }
-            convert_cell_with_metadata_refs(
-                &canonical,
-                shared_strings,
-                emit_cell_metadata_refs,
-                style_remapper,
+            (
+                cell.formula.as_deref().map(Cow::Borrowed),
+                shared_formula_plan
+                    .metadata_for(cell.row, cell.col)
+                    .or_else(|| current_formula_metadata(cell)),
             )
         };
-        visit(writer_cell);
+        visit(convert_cell_with_metadata_refs(
+            ExportedCell {
+                cell,
+                style_id,
+                formula: formula.as_deref(),
+                cell_formula,
+            },
+            shared_strings,
+            emit_cell_metadata_refs,
+            style_remapper,
+        ));
     }
+}
+
+/// Add the strings that [`visit_cells`] refers to, in the order it meets them.
+pub(super) fn plan_shared_strings(
+    sheet_data: &SheetData,
+    shared_strings: &mut SharedStringsWriter,
+    data_table_body_positions: &HashSet<(u32, u32)>,
+    data_table_regions: &[DataTableRegion],
+) {
+    let data_table_master_formulas = data_table_master_formula_map(data_table_regions);
+    for cell in &sheet_data.cells {
+        let DomainValue::Text(text) = &cell.value else {
+            continue;
+        };
+        let key = (cell.row, cell.col);
+        let is_master = data_table_master_formulas.contains_key(&key);
+        let in_body = data_table_body_positions.contains(&key)
+            || is_data_table_body_formula(
+                cell,
+                is_master
+                    || cell.cell_formula.as_ref().is_some_and(|formula| {
+                        formula.t == ooxml_types::worksheet::CellFormulaType::DataTable
+                    }),
+            );
+        if in_body {
+            add_shared_string(cell, text, None, shared_strings);
+        } else if cell.formula.is_none() && !is_master {
+            add_shared_string(cell, text, current_formula_metadata(cell), shared_strings);
+        }
+    }
+}
+
+/// The shared string of a text cell without a formula, or none when its text is written in place.
+fn add_shared_string(
+    cell: &DomainCellData,
+    text: &str,
+    cell_formula: Option<&CellFormula>,
+    shared_strings: &mut SharedStringsWriter,
+) -> Option<usize> {
+    if is_authored_empty_formula(cell_formula)
+        || compatible_date_lexical_value(cell).is_some()
+        || cell.formula_result_type == Some(6)
+    {
+        return None;
+    }
+    Some(match current_rich_string(cell, text) {
+        Some(rich) => shared_strings.add_rich_shared_string(rich),
+        None => shared_strings.add(text),
+    })
 }
 
 fn apply_authored_style_runs(
@@ -144,18 +190,40 @@ pub(super) fn convert_cell(
         id.checked_add(1).expect("test style ID must fit a palette")
     });
     let style_remapper = StyleExportRemapper::palette_projection(style_count);
-    convert_cell_with_metadata_refs(cell, shared_strings, true, &style_remapper)
+    convert_cell_with_metadata_refs(
+        ExportedCell {
+            cell,
+            style_id: cell.style_id,
+            formula: cell.formula.as_deref(),
+            cell_formula: cell.cell_formula.as_ref(),
+        },
+        shared_strings,
+        true,
+        &style_remapper,
+    )
+}
+
+/// A cell with what the worksheet writes for its style and formula, which its data table, shared
+/// formula or style run can decide.
+struct ExportedCell<'a> {
+    cell: &'a DomainCellData,
+    style_id: Option<u32>,
+    formula: Option<&'a str>,
+    cell_formula: Option<&'a CellFormula>,
 }
 
 fn convert_cell_with_metadata_refs(
-    cell: &DomainCellData,
+    ExportedCell {
+        cell,
+        style_id,
+        formula,
+        cell_formula,
+    }: ExportedCell<'_>,
     shared_strings: &mut SharedStringsWriter,
     emit_cell_metadata_refs: bool,
     style_remapper: &StyleExportRemapper,
 ) -> CellData {
-    let style_index = cell
-        .style_id
-        .and_then(|id| style_remapper.emitted_cell_xf_id(id));
+    let style_index = style_id.and_then(|id| style_remapper.emitted_cell_xf_id(id));
 
     let authored_numeric_value = matching_authored_numeric_value(cell);
     let imported_rich_error = cell.imported_rich_error.filter(|rich| {
@@ -164,7 +232,7 @@ fn convert_cell_with_metadata_refs(
             && matches!(&cell.value, DomainValue::Error(error, _) if *error == rich.semantic)
     });
     let fallback_error = |error: CellError| imported_rich_error.map_or(error, |rich| rich.fallback);
-    let value = match (&cell.value, &cell.formula) {
+    let value = match (&cell.value, formula) {
         (_, Some(formula)) => {
             let cached = if cell.has_empty_cached_value {
                 // Keep an authored empty `<v/>` distinct from a typed
@@ -189,12 +257,12 @@ fn convert_cell_with_metadata_refs(
                 }
             };
             CellValue::Formula {
-                formula: formula.clone(),
+                formula: formula.to_string(),
                 cached_value: cached,
-                cell_formula: cell.cell_formula.clone(),
+                cell_formula: cell_formula.cloned(),
             }
         }
-        (value, None) if is_authored_empty_formula(cell) => {
+        (value, None) if is_authored_empty_formula(cell_formula) => {
             let cached = if cell.has_empty_cached_value {
                 Some(Box::new(CellValue::FormulaString(String::new())))
             } else {
@@ -216,22 +284,14 @@ fn convert_cell_with_metadata_refs(
             CellValue::Formula {
                 formula: String::new(),
                 cached_value: cached,
-                cell_formula: cell.cell_formula.clone(),
+                cell_formula: cell_formula.cloned(),
             }
         }
         (DomainValue::Number(n), None) => CellValue::Number(n.get()),
-        (DomainValue::Text(s), None) if compatible_date_lexical_value(cell).is_some() => {
-            CellValue::FormulaString(s.as_ref().to_string())
-        }
         (DomainValue::Text(s), None) => {
-            if cell.formula_result_type == Some(6) {
-                CellValue::FormulaString(s.as_ref().to_string())
-            } else if let Some(rich) = current_rich_string(cell, s.as_ref()) {
-                let sst_idx = shared_strings.add_rich_shared_string(rich);
-                CellValue::String(sst_idx)
-            } else {
-                let sst_idx = shared_strings.add(s.as_ref());
-                CellValue::String(sst_idx)
+            match add_shared_string(cell, s, cell_formula, shared_strings) {
+                Some(index) => CellValue::String(index),
+                None => CellValue::FormulaString(s.as_ref().to_string()),
             }
         }
         (DomainValue::Boolean(b), None) => CellValue::Boolean(*b),
@@ -282,11 +342,11 @@ fn convert_cell_with_metadata_refs(
     }
 }
 
-fn is_authored_empty_formula(cell: &DomainCellData) -> bool {
-    cell.formula.is_none()
-        && cell.cell_formula.as_ref().is_some_and(|formula| {
-            formula.t == ooxml_types::worksheet::CellFormulaType::Normal && formula.text.is_empty()
-        })
+/// For a cell without a formula.
+fn is_authored_empty_formula(cell_formula: Option<&CellFormula>) -> bool {
+    cell_formula.is_some_and(|formula| {
+        formula.t == ooxml_types::worksheet::CellFormulaType::Normal && formula.text.is_empty()
+    })
 }
 
 fn current_force_recalc(cell: &DomainCellData) -> bool {

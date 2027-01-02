@@ -63,14 +63,11 @@ pub(super) fn build_sheet_parts(
 
         let (data_table_body_positions, sheet_data_table_regions) =
             sheet_data_table_context(output, sheet_idx);
-        super::sheet_cells::visit_cells(
+        super::sheet_cells::plan_shared_strings(
             sheet_data,
             shared_strings,
             &data_table_body_positions,
             &sheet_data_table_regions,
-            emit_cell_metadata_refs,
-            style_remapper,
-            |_| {},
         );
         let mut sheet_writer = build_sheet_structure(sheet_data, style_remapper);
         if !sheet_data.worksheet_root_namespaces.is_empty() {

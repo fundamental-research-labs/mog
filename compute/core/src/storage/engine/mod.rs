@@ -23,6 +23,7 @@ mod atomics;
 mod bridge_imports;
 mod cell_bridge;
 pub(crate) mod cell_metadata;
+mod cell_reading;
 mod cell_semantics;
 mod chart_invalidation;
 mod table_result_merge;
@@ -128,6 +129,9 @@ pub struct ComputeEngine {
     /// baseline, writes scenario values through `apply_mutation`, and restore
     /// consumes that baseline through `apply_mutation`.
     pub(crate) scenario_session: crate::what_if::scenarios::ScenarioSessionState,
+
+    /// What the last read of changed cells saw. Runtime-only.
+    cell_readings: cell_reading::CellReadings,
 }
 
 impl ComputeEngine {

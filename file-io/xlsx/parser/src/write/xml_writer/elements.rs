@@ -40,7 +40,7 @@ impl XmlWriter {
         self.buffer.push(b'<');
         self.buffer.extend_from_slice(name.as_bytes());
 
-        self.push_element(name.to_string());
+        self.push_element(None, name);
         self
     }
 
@@ -58,7 +58,7 @@ impl XmlWriter {
         self.buffer.push(b':');
         self.buffer.extend_from_slice(name.as_bytes());
 
-        self.push_element(format!("{}:{}", prefix, name));
+        self.push_element(Some(prefix), name);
         self
     }
 
@@ -102,7 +102,7 @@ impl XmlWriter {
         }
 
         debug_assert!(
-            self.element_stack.last().map(|s| s.as_str()) == Some(name),
+            self.element_stack.last() == Some(name),
             "end_element({}) doesn't match open element {:?}",
             name,
             self.element_stack.last()

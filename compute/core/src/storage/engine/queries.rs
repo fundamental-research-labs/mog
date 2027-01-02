@@ -10,6 +10,8 @@ mod styles_named_ranges;
 mod used_bounds;
 mod workbook_settings;
 
+pub(super) use ranges_search_formula::plain_text;
+
 use super::ComputeEngine;
 use crate::diagnostics::formula_references::{
     FormulaReferenceDiagnosticsOptions, FormulaReferenceDiagnosticsPage,
@@ -914,6 +916,13 @@ impl ComputeEngine {
         ranges_search_formula::get_range_with_identity(
             self, sheet_id, start_row, start_col, end_row, end_col,
         )
+    }
+
+    /// Every sheet in order, as JSON, with the cells whose value, formula or number format differs
+    /// from the last call for this document. The first call returns all of them, as `all` does.
+    #[bridge::write]
+    pub fn read_changed_cells(&mut self, all: bool) -> Result<String, ComputeError> {
+        super::cell_reading::read_changed_cells(self, all)
     }
 
     #[bridge::read]

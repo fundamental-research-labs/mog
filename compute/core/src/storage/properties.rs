@@ -9,6 +9,7 @@ mod cascade;
 mod cell;
 mod defaults;
 mod merge;
+mod number_format;
 mod protection;
 mod ranges;
 mod row_col;
@@ -27,11 +28,12 @@ pub(crate) use cascade::{
     get_effective_format_from_preloaded_layers_with_range, get_workbook_base_format,
     materialize_cell_layer_format,
 };
-pub(crate) use cell::StoredCellProperties;
 pub(crate) use cell::{PreloadedCellFormatLayers, get_cell_format_layers_for_ids};
+pub(crate) use cell::{StoredCellProperties, stored_properties};
 pub use defaults::default_format;
 pub(crate) use merge::normalize_format_patch;
 pub(crate) use merge::{apply_borders_patch, apply_format_patch, merge_formats};
+pub(crate) use number_format::NumberFormats;
 pub use protection::{
     is_cell_locked, is_cell_locked_by_id, is_formula_hidden, is_formula_hidden_by_id,
 };

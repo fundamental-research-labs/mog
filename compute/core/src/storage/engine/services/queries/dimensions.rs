@@ -102,10 +102,13 @@ pub(in crate::storage::engine) fn get_data_bounds(
 
     // 1. Bounds from cell_store cells (value / formula cells)
     for cell_id in cell_store.sheet_cell_ids(sheet_id) {
-        if cell_store.is_ghost(&cell_id) {
-            continue;
-        }
         if let Some(pos) = sheet.position_of(&cell_id) {
+            // Only a position outside the bounds so far can change them.
+            if (min_row..=max_row).contains(&pos.row()) && (min_col..=max_col).contains(&pos.col())
+                || cell_store.is_ghost(&cell_id)
+            {
+                continue;
+            }
             found = true;
             min_row = min_row.min(pos.row());
             max_row = max_row.max(pos.row());

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use cell_types::{CellId, SheetId};
 use domain_types::{CellData, DocumentFormat, ImportedCellProjectionRole};
 use rustc_hash::FxHashMap;
@@ -19,6 +21,7 @@ pub(super) fn build_cell_data_for_cell_id(
     row: u32,
     col: u32,
     cell_props: CellProperties,
+    has_format: bool,
     array_refs: &FxHashMap<CellId, String>,
     formula_metadata: &FxHashMap<CellId, crate::storage::FormulaMetadata>,
     rich_strings: &FxHashMap<CellId, domain_types::RichSharedString>,
@@ -42,11 +45,11 @@ pub(super) fn build_cell_data_for_cell_id(
     let formula = stores
         .compute
         .get_formula(cell_id)
-        .map(|s| s.to_string())
+        .map(Cow::Borrowed)
         .or_else(|| {
             cell_store
                 .get_formula(cell_id)
-                .map(|f| format!("={}", f.template))
+                .map(|f| Cow::Owned(format!("={}", f.template)))
         });
 
     let style_id = cell_style_id(
@@ -101,8 +104,7 @@ pub(super) fn build_cell_data_for_cell_id(
     if is_empty
         && !preserve_blank
         && is_imported_style_only_blank(
-            style_id,
-            Some(&cell_props),
+            cell_props.style_id.is_some() && !has_format,
             cell_metadata_index,
             vm,
             formula_result_type,
@@ -222,8 +224,7 @@ fn export_scalar_value(value: &CellValue) -> CellValue {
 }
 
 fn is_imported_style_only_blank(
-    style_id: Option<u32>,
-    cell_props: Option<&CellProperties>,
+    style_missing: bool,
     cell_metadata_index: Option<u32>,
     vm: Option<u32>,
     formula_result_type: Option<u8>,
@@ -234,8 +235,7 @@ fn is_imported_style_only_blank(
     phonetic: bool,
     date_lexical_value: Option<&String>,
 ) -> bool {
-    style_id.is_some()
-        && cell_props.is_some_and(|props| props.format.is_none() && props.style_id.is_some())
+    style_missing
         && cell_metadata_index.is_none()
         && vm.is_none()
         && formula_result_type.is_none()

@@ -14,7 +14,7 @@ pub enum DateOrder {
 /// Full culture information for locale-aware formatting.
 ///
 /// Matches the TypeScript `CultureInfo` interface 1:1 for bridge-ts compatibility.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CultureInfo {
     // -- Identification --

@@ -13,6 +13,10 @@ const XLPM_PREFIX: &str = "_xlpm.";
 /// while LAMBDA parameters are visible in its body. Workbook names, sheet/table
 /// references and quoted text must not acquire local-parameter prefixes.
 pub(super) fn canonicalize_formula_for_ooxml(formula: &str) -> Cow<'_, str> {
+    // Only a call is stored with a prefix, or binds a name that is.
+    if !formula.contains('(') {
+        return Cow::Borrowed(formula);
+    }
     let tokens = tokenize(formula);
     let mut closes = vec![None; tokens.len()];
     let mut stack = Vec::new();

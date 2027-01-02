@@ -645,12 +645,20 @@ impl ComputeCore {
         //    Since positions changed, the A1 representation changes. Refs that
         //    pointed at deleted cells render as `#REF!` (their backing
         //    CellId / RowId / ColId is unregistered after the structural op).
-        self.regenerate_formula_strings_and_cell_formula_text(cell_store);
+        let rewritten = self.regenerate_formula_strings_and_cell_formula_text(cell_store);
 
         // 3.5. Reparse formulas whose identity refs were retargeted before
         //      the delete so evaluation uses the same references that
-        //      structural display text now exposes.
+        //      structural display text now exposes. Cells that moved one by
+        //      one shift nothing in step 2: every formula they rewrote is
+        //      evaluated as it now reads, a deleted reference as `#REF!`.
         self.refresh_ast_cache_from_formula_text(cell_store, refresh_formula_cells);
+        if matches!(
+            change,
+            None | Some((formula_types::StructureChange::RemapPositions { .. }, _))
+        ) {
+            self.refresh_ast_cache_from_formula_text(cell_store, &rewritten);
+        }
 
         // 4. Rebuild dep graph edges.
         //    Inserting/deleting between range corners changes the range
@@ -773,11 +781,11 @@ impl ComputeCore {
     /// rewritten only when the rendered identity display changed since the last
     /// cache build. Rewrites preserve per-reference sheet qualifiers from the
     /// prior formula text, so `=Sheet1!A1` structurally shifts to `=Sheet1!A2`
-    /// rather than collapsing to `=A2`.
+    /// rather than collapsing to `=A2`. Returns the cells whose formula text was written.
     pub(crate) fn regenerate_formula_strings_and_cell_formula_text(
         &mut self,
         cell_store: &CellStore,
-    ) {
+    ) -> Vec<CellId> {
         let previous_formula_strings = std::mem::take(&mut self.formula_strings);
         let mut formula_text_updates: Vec<(CellId, String)> = Vec::new();
         let sheet_ids: Vec<SheetId> = cell_store.sheet_ids().copied().collect();
@@ -808,9 +816,13 @@ impl ComputeCore {
                 }
             }
         }
-        for (cell_id, formula_text) in formula_text_updates {
-            self.cell_formula_text.insert(cell_id, formula_text);
-        }
+        formula_text_updates
+            .into_iter()
+            .map(|(cell_id, formula_text)| {
+                self.cell_formula_text.insert(cell_id, formula_text);
+                cell_id
+            })
+            .collect()
     }
 
     /// Regenerate display formula text while a sheet is still present in the

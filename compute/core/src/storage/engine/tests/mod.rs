@@ -9,6 +9,7 @@ mod test_bootstrap_hydration;
 mod test_border_patches;
 mod test_bulk_position;
 mod test_cell_input_value;
+mod test_cell_readings;
 mod test_comments;
 mod test_copy_range;
 mod test_copy_range_format_contracts;

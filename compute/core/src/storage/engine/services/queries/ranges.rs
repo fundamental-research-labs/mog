@@ -1,4 +1,6 @@
 use super::*;
+use std::borrow::Cow;
+use value_types::CellValue;
 
 // -------------------------------------------------------------------
 // Merge Queries
@@ -152,20 +154,82 @@ pub(in crate::storage::engine) struct CellVisit {
     pub effective_format: domain_types::CellFormat,
 }
 
-fn formula_text_for_cell(
+/// Where each covered cell of a merged region shows its content from.
+pub(in crate::storage::engine) fn merge_origins(
     engine: &crate::storage::engine::ComputeEngine,
-    cell_store: &CellStore,
+    sheet_id: &SheetId,
+    sheet: &crate::cells::SheetStore,
+) -> rustc_hash::FxHashMap<(u32, u32), (u32, u32)> {
+    let mut origins = rustc_hash::FxHashMap::default();
+    for merge in merges::get_all_merges(&engine.stores.storage, *sheet_id, sheet) {
+        let origin = (merge.start_row, merge.start_col);
+        for row in merge.start_row..=merge.end_row {
+            for col in merge.start_col..=merge.end_col {
+                if (row, col) != origin {
+                    origins.insert((row, col), origin);
+                }
+            }
+        }
+    }
+    origins
+}
+
+/// The value a cell shows: what it computed first, then what its position holds, since the
+/// virtual id of a range-backed import cell reads as null.
+pub(in crate::storage::engine) fn visible_value<'a>(
+    engine: &'a crate::storage::engine::ComputeEngine,
+    sheet_id: &SheetId,
     cell_id: &CellId,
-) -> Option<String> {
+    at: SheetPos,
+) -> Option<&'a CellValue> {
+    let cell_store = &engine.cell_store;
+    let own = engine
+        .stores
+        .compute
+        .get_cell_value(cell_store, cell_id)
+        .or_else(|| cell_store.get_cell_value_in_sheet(sheet_id, cell_id));
+    match own {
+        Some(value) if !value.is_null() => Some(value),
+        own => cell_store
+            .get_cell_value_at(sheet_id, at)
+            .filter(|value| own.is_none() || !value.is_null())
+            .or(own),
+    }
+}
+
+/// The formula text a cell shows.
+pub(in crate::storage::engine) fn visible_formula<'a>(
+    engine: &'a crate::storage::engine::ComputeEngine,
+    sheet_id: &SheetId,
+    cell_id: &CellId,
+    at: SheetPos,
+) -> Option<Cow<'a, str>> {
+    authored_formula(engine, cell_id).or_else(|| {
+        crate::storage::engine::data_table_formula::formula_at(
+            &engine.cell_store,
+            sheet_id,
+            at.row(),
+            at.col(),
+        )
+        .map(Cow::Owned)
+    })
+}
+
+/// The formula text written in a cell.
+pub(in crate::storage::engine) fn authored_formula<'a>(
+    engine: &'a crate::storage::engine::ComputeEngine,
+    cell_id: &CellId,
+) -> Option<Cow<'a, str>> {
     engine
         .stores
         .compute
         .get_formula(cell_id)
-        .map(|s| s.to_string())
+        .map(Cow::Borrowed)
         .or_else(|| {
-            cell_store
+            engine
+                .cell_store
                 .get_formula(cell_id)
-                .map(|f| format!("={}", f.template))
+                .map(|formula| Cow::Owned(format!("={}", formula.template)))
         })
 }
 
@@ -195,22 +259,7 @@ pub(in crate::storage::engine) fn for_each_cell_in_range(
     let sheet_store = cell_store.get_sheet(sheet_id);
 
     if let Some(grid) = engine.cell_store.get_sheet(sheet_id) {
-        // Build merge child→origin lookup for this range
-        let merge_origins: HashMap<(u32, u32), (u32, u32)> = {
-            let all_merges = merges::get_all_merges(&engine.stores.storage, *sheet_id, grid);
-            let mut map = HashMap::new();
-            for m in &all_merges {
-                let origin = (m.start_row, m.start_col);
-                for r in m.start_row..=m.end_row {
-                    for c in m.start_col..=m.end_col {
-                        if (r, c) != origin {
-                            map.insert((r, c), origin);
-                        }
-                    }
-                }
-            }
-            map
-        };
+        let merge_origins = merge_origins(engine, sheet_id, grid);
 
         // Pre-cache column formats (one metadata lookup per column).
         let col_fmt_cache: HashMap<u32, bool> = (start_col..=end_col)
@@ -258,39 +307,12 @@ pub(in crate::storage::engine) fn for_each_cell_in_range(
                     };
 
                 if let Some(cell_id) = cell_id_opt {
-                    // ComputeCore-first value read (same pattern as get_active_cell), with a
-                    // positional fallback for range-backed import cells whose virtual id reads
-                    // as null but whose coordinate-backed value is materialized.
-                    let identity_value = engine
-                        .stores
-                        .compute
-                        .get_cell_value(&engine.cell_store, &cell_id)
+                    let at = SheetPos::new(row, col);
+                    let value = visible_value(engine, sheet_id, &cell_id, at)
                         .cloned()
-                        .or_else(|| {
-                            cell_store
-                                .get_cell_value_in_sheet(sheet_id, &cell_id)
-                                .cloned()
-                        });
-                    let value = match identity_value {
-                        Some(value) if !value.is_null() => value,
-                        Some(value) => cell_store
-                            .get_cell_value_at(sheet_id, SheetPos::new(row, col))
-                            .filter(|pos_value| !pos_value.is_null())
-                            .cloned()
-                            .unwrap_or(value),
-                        None => cell_store
-                            .get_cell_value_at(sheet_id, SheetPos::new(row, col))
-                            .cloned()
-                            .unwrap_or(CellValue::Null),
-                    };
-
-                    // Actual formula text from ComputeCore, cell_store identity formula fallback
+                        .unwrap_or(CellValue::Null);
                     let formula =
-                        formula_text_for_cell(engine, cell_store, &cell_id).or_else(|| {
-                            crate::storage::engine::data_table_formula::formula_at(
-                                cell_store, sheet_id, row, col,
-                            )
-                        });
+                        visible_formula(engine, sheet_id, &cell_id, at).map(Cow::into_owned);
 
                     // Pre-fetch cell properties once for both the skip check
                     // and effective format build.
@@ -380,7 +402,9 @@ pub(in crate::storage::engine) fn for_each_cell_in_range(
                         let formatted = format_result.text;
 
                         let formula = cell_store.cse_anchor_covering(sheet_id, row, col).and_then(
-                            |(anchor_id, _)| formula_text_for_cell(engine, cell_store, &anchor_id),
+                            |(anchor_id, _)| {
+                                authored_formula(engine, &anchor_id).map(Cow::into_owned)
+                            },
                         );
 
                         visitor(CellVisit {

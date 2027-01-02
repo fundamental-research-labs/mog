@@ -56,14 +56,19 @@ impl StoredCellProperties {
         )))
     }
 
-    fn properties(&self, palette: &[CellFormat]) -> CellProperties {
-        let mut props = match self {
+    /// What is stored on the cell itself: an imported style by its index only.
+    fn stored(&self) -> CellProperties {
+        match self {
             Self::ImportedStyle(style_id) => CellProperties {
                 style_id: Some(*style_id),
                 ..Default::default()
             },
             Self::Detailed(props) => props.properties(),
-        };
+        }
+    }
+
+    fn properties(&self, palette: &[CellFormat]) -> CellProperties {
+        let mut props = self.stored();
         if let Some(style) = props.style_id.and_then(|id| palette.get(id as usize)) {
             props.format = Some(style.clone());
         }
@@ -81,6 +86,14 @@ impl StoredCellProperties {
                 .and_then(|id| palette.get(id as usize))
                 .or(props.format())
                 .map(|format| (format, props.style_id().is_some())),
+        }
+    }
+
+    /// Whether the cell names a style of the imported workbook, found in it or not.
+    pub(crate) fn has_imported_style(&self) -> bool {
+        match self {
+            Self::ImportedStyle(_) => true,
+            Self::Detailed(props) => props.style_id().is_some(),
         }
     }
 
@@ -105,6 +118,22 @@ pub fn get_properties_by_id(
             .get(cell_id)?
             .properties(&storage.metadata.style_palette),
     )
+}
+
+/// A cell's properties without a copy of its imported style, and whether it has a format, its own
+/// or that style.
+pub(crate) fn stored_properties(
+    storage: &WorkbookStorage,
+    sheet_id: &SheetId,
+    cell_id: &CellId,
+) -> Option<(CellProperties, bool)> {
+    let stored = storage
+        .sheet_metadata
+        .get(sheet_id)?
+        .cell_properties
+        .get(cell_id)?;
+    let has_format = stored.format(&storage.metadata.style_palette).is_some();
+    Some((stored.stored(), has_format))
 }
 
 pub fn get_all_properties(

@@ -41,7 +41,7 @@ mod xstring;
 #[cfg(test)]
 mod tests;
 
-use self::state::ElementState;
+use self::state::{ElementNames, ElementState};
 
 /// Default buffer capacity in bytes (64KB)
 const DEFAULT_CAPACITY: usize = 64 * 1024;
@@ -100,7 +100,7 @@ pub struct XmlWriter {
     /// Whether to enable pretty printing with indentation
     pretty: bool,
     /// Stack of open element names (for validation)
-    element_stack: Vec<String>,
+    element_stack: ElementNames,
     /// Current element state
     state: ElementState,
 }
@@ -134,7 +134,7 @@ impl XmlWriter {
             buffer: Vec::with_capacity(capacity),
             indent_level: 0,
             pretty: false,
-            element_stack: Vec::with_capacity(32),
+            element_stack: ElementNames::default(),
             state: ElementState::InContent,
         }
     }

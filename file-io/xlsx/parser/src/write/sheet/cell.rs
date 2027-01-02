@@ -374,7 +374,10 @@ fn formatted_number(cell: &CellData, n: f64) -> String {
 
 pub(super) fn format_number(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 {
-        format!("{:.0}", n)
+        if n == 0.0 && n.is_sign_negative() {
+            return "-0".to_string();
+        }
+        (n as i64).to_string()
     } else {
         let s = format!("{}", n);
         if s.contains('.') {

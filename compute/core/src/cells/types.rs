@@ -633,6 +633,11 @@ impl SheetStore {
         self.cell_by_axes.get(&axes).copied()
     }
 
+    /// [`Self::authored_cell_id_at`] for a caller that visits whole rows and columns.
+    pub(crate) fn authored_cell_id(&self, row: RowId, col: ColId) -> Option<CellId> {
+        self.cell_by_axes.get(&(row, col)).copied()
+    }
+
     /// Register a stable identity at its current position.
     pub fn register_cell(&mut self, cell_id: CellId, row: u32, col: u32) {
         if self.row_id_at(row).is_none() || self.col_id_at(col).is_none() {
@@ -743,9 +748,15 @@ impl SheetStore {
         formulas: &FxHashMap<CellId, IdentityFormula>,
         scope: (u32, u32, u32, u32),
     ) -> Option<(u32, u32, u32, u32)> {
-        let mut bounds = None;
+        let mut bounds: Option<(u32, u32, u32, u32)> = None;
         let mut include = |row: u32, col: u32| {
             if row < scope.0 || col < scope.1 || row > scope.2 || col > scope.3 {
+                return;
+            }
+            // Only a position outside the bounds so far can change them.
+            if bounds.is_some_and(|(min_row, min_col, max_row, max_col)| {
+                (min_row..=max_row).contains(&row) && (min_col..=max_col).contains(&col)
+            }) {
                 return;
             }
             if self

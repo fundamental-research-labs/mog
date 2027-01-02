@@ -127,6 +127,21 @@ pub(in crate::storage::engine) fn query_range(
     }
 }
 
+/// What a cell shows when its format leaves nothing.
+pub(in crate::storage::engine) fn plain_text(value: &value_types::CellValue) -> String {
+    use value_types::CellValue;
+    let boolean = |value: bool| if value { "TRUE" } else { "FALSE" }.to_string();
+    match value {
+        CellValue::Null | CellValue::Array(_) => String::new(),
+        CellValue::Text(text) => text.to_string(),
+        CellValue::Number(number) => number.to_string(),
+        CellValue::Boolean(value) => boolean(*value),
+        CellValue::Error(error, _) => error.as_str().to_string(),
+        CellValue::Control(control) => boolean(control.value),
+        CellValue::Image(image) => image.fallback_text().to_string(),
+    }
+}
+
 pub(in crate::storage::engine) fn get_range_with_identity(
     engine: &ComputeEngine,
     sheet_id: &SheetId,
@@ -166,23 +181,10 @@ pub(in crate::storage::engine) fn get_range_with_identity(
                 other => other.clone(),
             };
 
-            let display_string = if !visit.formatted.is_empty() {
-                visit.formatted.clone()
+            let display_string = if visit.formatted.is_empty() {
+                plain_text(&visit.value)
             } else {
-                match &visit.value {
-                    value_types::CellValue::Null => String::new(),
-                    value_types::CellValue::Text(s) => s.to_string(),
-                    value_types::CellValue::Number(n) => n.to_string(),
-                    value_types::CellValue::Boolean(b) => {
-                        if *b { "TRUE" } else { "FALSE" }.to_string()
-                    }
-                    value_types::CellValue::Error(err, _) => err.as_str().to_string(),
-                    value_types::CellValue::Array(_) => String::new(),
-                    value_types::CellValue::Control(c) => {
-                        if c.value { "TRUE" } else { "FALSE" }.to_string()
-                    }
-                    value_types::CellValue::Image(image) => image.fallback_text().to_string(),
-                }
+                visit.formatted
             };
 
             cells.push(IdentityCell {

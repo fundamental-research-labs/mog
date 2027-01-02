@@ -7,7 +7,7 @@ use crate::fraction::format_fraction;
 use crate::general::format_general;
 use crate::locale::CultureInfo;
 use crate::number::{apply_text_section, emit_literals, format_numeric, select_section};
-use crate::parser::parse_format_code;
+use crate::parser::parsed_format_code;
 use crate::types::Token;
 
 /// Format a number using the default (US English) locale.
@@ -96,7 +96,7 @@ fn format_number_internal_with_date_system(
         return FormatResult::text(format_general(value));
     }
 
-    let parsed = parse_format_code(format_code);
+    let parsed = parsed_format_code(format_code);
     let (section, section_count) = select_section(&parsed, value);
 
     let color = section
@@ -194,7 +194,7 @@ pub fn format_text(text: &str, format_code: &str) -> String {
     if format_code.is_empty() {
         return text.to_string();
     }
-    let parsed = parse_format_code(format_code);
+    let parsed = parsed_format_code(format_code);
     if parsed.sections.len() >= 4 {
         apply_text_section(&parsed.sections[3], text)
     } else if parsed.sections.len() == 1

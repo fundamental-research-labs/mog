@@ -1,6 +1,31 @@
 //! Format code parser: tokenizer, section splitter, and m-ambiguity resolution.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use crate::types::{FormatCode, FormatSection, Token, is_datetime_token, is_digit_placeholder};
+
+/// How many parsed codes are kept. A workbook rarely has more than a few hundred.
+const KEPT_CODES: usize = 1024;
+
+/// [`parse_format_code`], kept: a workbook shows thousands of cells with each of its codes.
+pub(crate) fn parsed_format_code(code: &str) -> Rc<FormatCode> {
+    thread_local! {
+        static PARSED: RefCell<HashMap<String, Rc<FormatCode>>> = RefCell::default();
+    }
+    PARSED.with_borrow_mut(|kept| {
+        if let Some(parsed) = kept.get(code) {
+            return parsed.clone();
+        }
+        if kept.len() >= KEPT_CODES {
+            kept.clear();
+        }
+        let parsed = Rc::new(parse_format_code(code));
+        kept.insert(code.to_string(), parsed.clone());
+        parsed
+    })
+}
 
 pub(crate) fn parse_format_code(code: &str) -> FormatCode {
     let raw_sections = split_sections(code);
